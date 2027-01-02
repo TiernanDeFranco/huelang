@@ -341,7 +341,7 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
                         let last = path.last_mut().expect("nonempty derive path");
                         *last = format!("derive_{last}");
                     }
-                    if matches!(loader.project.lookup(module,&path),Ok((Target::Macro(_),_))) {
+                    if matches!(loader.project.lookup_macro(module,&path),Ok((Target::Macro(_),_))) {
                         attr.path = path;
                         attr.arguments = Some(Vec::new());
                         custom_derive = true;
@@ -384,7 +384,7 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
             }
             continue;
         }
-        let Ok((Target::Macro(id), _)) = loader.project.lookup(module, &attr.path) else {
+        let Ok((Target::Macro(id), _)) = loader.project.lookup_macro(module, &attr.path) else {
             loader.attributes.push((module, record, function, attr));
             continue;
         };

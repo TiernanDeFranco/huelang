@@ -1,0 +1,12 @@
+pub trait Tagged {pub fn tag(&self)->u32;}
+pub trait Ready {pub fn ready(&self)->u32;}
+pub trait Reader<Input>[Out] where Input:Copy, Out:Tagged {
+    pub fn read(&self,input:Input)->Out;
+}
+pub trait Wrap[Item] {pub fn get(&self)->Item;}
+pub trait Defaulted[Item] {pub fn value(&self)->Item;}
+pub trait First[Item] {pub fn first(&self)->Item;}
+pub trait Other[Item] {pub fn other(&self)->Item;}
+pub trait Holder<Input>[Out=Input[Item]] where Input:First, Input[Item]:Copy {
+    pub fn make(&self)->Out;
+}

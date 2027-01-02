@@ -5,7 +5,7 @@ use crate::ir::{Expr, ExprKind as E, Signature, Type};
 pub(crate) fn supported_argument(ty: &Type) -> bool {
     // A scheduled frame is affine even when every field is a plain scalar.
     // Preserve nominal Copy restrictions before checking the payload shape.
-    ty.is_copy() && supported_payload(ty)
+    ty.is_copy() && !ty.contains_enum_subset() && supported_payload(ty)
 }
 
 fn supported_payload(ty: &Type) -> bool {
@@ -80,6 +80,7 @@ fn infer_type(pattern: &Type, actual: &Type, types: &mut [Option<Type>]) -> bool
         (Type::Record(a), Type::Record(b))
             if a.module == b.module
                 && a.name == b.name
+                && a.enum_subset()==b.enum_subset()
                 && !a.type_args.is_empty()
                 && a.type_args.len() == b.type_args.len() =>
         {
@@ -198,6 +199,7 @@ fn substitute_expression(expr: &mut Expr, substitute: &impl Fn(&Type) -> Type) {
         E::Some(inner)
         | E::Neg(inner)
         | E::IntCast(inner)
+        | E::EnumRetype(inner)
         | E::Not(inner)
         | E::Inner(inner)
         | E::Len(inner)

@@ -1,0 +1,33 @@
+//! FNV-1a, 64-bit. Same byte ordering and wraparound as existing inline
+//! string and native map byte-key hash core. Not cryptographic.
+use std::hash::native;
+
+/// Caller-owned streaming state, with no heap or OS resources.
+pub struct Fnv1a64 { state:u64 }
+impl Fnv1a64 {
+    pub fn new()->Self { Fnv1a64{state:14695981039346656037} }
+    /// Pure Hue operation, even without a native C provider.
+    pub fn update_byte(self,byte:u8)->Self {
+        Fnv1a64{state:self.state.bit_xor(u64(byte)).wrapping_mul(1099511628211)}
+    }
+    /// Bounded pure Hue chunk for freestanding targets without native C.
+    pub fn update_chunk(self,bytes:&[u8])->Self req:[bytes.len()<=32] {
+        let mut h=self.state;
+        let mut i:usize=0;
+        while i<32 inv:[i<=32] {
+            if i>=bytes.len(){return Fnv1a64{state:h};}
+            h=h.bit_xor(u64(bytes[i])).wrapping_mul(1099511628211);
+            i+=1;
+        }
+        Fnv1a64{state:h}
+    }
+    /// Arbitrary-length native C update, no allocation.
+    pub fn update(self,bytes:&[u8])->Self {
+        Fnv1a64{state:native::fnv_extend(self.state,bytes)}
+    }
+    /// Does not consume the value state; additional updates remain valid.
+    pub fn finish(self)->u64 { self.state }
+}
+
+/// Standard FNV-1a-64 of bytes, including embedded NULs.
+pub fn fnv1a64(bytes:&[u8])->u64 { Fnv1a64::new().update(bytes).finish() }

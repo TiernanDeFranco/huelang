@@ -81,6 +81,7 @@ pub(crate) fn trait_reference(ty: &Type) -> Option<(&[String], &[Type])> {
     match &ty.kind {
         T::Named(path) => Some((path, &[])),
         T::Generic(path, args) => Some((path, args)),
+        T::AssociatedRef { path, inputs, .. } => Some((path, inputs)),
         _ => None,
     }
 }
@@ -190,7 +191,10 @@ fn type_key(
             format!("{name}<{}>",payload.iter().map(key).collect::<Option<Vec<_>>>()?.join(", "))
         }
         T::RawPointer { mutable:true, inner } if matches!(inner.kind,T::Unit) => "^mut ()".into(),
-        T::ArrayParam(..)
+        T::AssociatedRef { .. }
+        | T::Projection(..)
+        | T::EnumSubset(..)
+        | T::ArrayParam(..)
         | T::ArrayExtent(..)
         | T::CapacityExpression(..)
         | T::RawPointer { .. }
@@ -209,6 +213,7 @@ pub(crate) fn typed_type_key(ty: &crate::ir::Type) -> Option<String> {
         I::Unit | I::Bool | I::Char | I::Str | I::String | I::Int(_) => ty.to_string(),
         I::CFloat(32) => "f32".into(),
         I::CFloat(64) => "f64".into(),
+        I::Record(record) if record.enum_subset().is_some() => return None,
         I::Record(record) if record.tuple => {
             let fields = record.fields.iter().map(|field| typed_type_key(&field.ty));
             let fields = fields.collect::<Option<Vec<_>>>()?;
@@ -279,13 +284,26 @@ pub(crate) fn pair_bound_inputs(f:&Function)->Option<usize> {
         T::Named(path)|T::Generic(path,..)|T::CapacityGeneric(path,..)|T::CapacityExpression(path,..)=>path.first().is_some_and(|n|n==first||n==second),
         _=>false,
     };
+    // For shape validation only, represent bracket projections of either
+    // selected parameter as the legacy two-segment type. This avoids
+    // treating the projection's visited base as a standalone generic type.
+    // The actual body retains typed projection nodes for resolver lowering.
+    let projection_shape=|n:Node<'_>|if let Node::Ty(t)=n {
+        if let T::Projection(base,member)=&t.kind {
+            if let T::Named(path)=&base.kind && let [name]=path.as_slice() && (name==first||name==second){
+                t.kind=T::Named(vec![name.clone(),member.clone()]);
+            }
+        }
+    };
+    let allowed_projection=|ty:&Type|matches!(&ty.kind,T::Named(path) if path.len()==2&&(path.first()==Some(first)||path.first()==Some(second)));
     let mut invalid=false;
     for mut ty in f.params.iter().enumerate().filter(|(i,_)|*i!=0&&*i!=index).map(|(_,p)|p.ty.clone()) {
         visit_type(&mut ty,&mut |n|match n{Node::Ty(t) if generic_path(t)=>invalid=true,Node::Expr(_)=>invalid=true,_=>{}});
     }
     if let Some(mut ty)=f.ret.clone(){
+        visit_type(&mut ty,&mut |n|projection_shape(n));
         visit_type(&mut ty,&mut |n|match n {
-            Node::Ty(t) if generic_path(t) && !matches!(&t.kind,T::Named(path) if path.len()==2&&path.first()==Some(first))=>invalid=true,
+            Node::Ty(t) if generic_path(t) && !allowed_projection(t)=>invalid=true,
             Node::Expr(_)=>invalid=true,_=>{},
         });
     }
@@ -295,8 +313,9 @@ pub(crate) fn pair_bound_inputs(f:&Function)->Option<usize> {
         visit_expr(&mut clause,&mut |n|match n{Node::Ty(t) if generic_path(t)=>invalid=true,Node::Expr(e) if path_slot(e).is_some()=>invalid=true,_=>{}});
     }
     let mut use_count=[0usize;2];let mut allowed=[0usize;2];let mut body=f.body.as_ref().clone();
+    visit_block(&mut body,&mut |n|projection_shape(n));
     visit_block(&mut body,&mut |n|match n {
-        Node::Ty(t) if generic_path(t)=>invalid=true,
+        Node::Ty(t) if generic_path(t)&&!allowed_projection(t)=>invalid=true,
         Node::Expr(e)=>{
             if matches!(&e.kind,E::StageInvoke{..}|E::Comptime(_)|E::ComptimeBlock(_)|E::If{staged:true,..}|E::FieldsOf(_)|E::Layout(..)|E::ArrowClosure{..}|E::InlineC(_)|E::Quote(_)|E::RepeatLocal(..)|E::Await(_))
                 || matches!(&e.kind,E::MixedValuePath{..}|E::ValuePath{..}) && !independent_type_specialization(e,&[first.as_str(),second.as_str()]){invalid=true;}
@@ -965,6 +984,11 @@ pub(crate) fn visit_type(ty: &mut Type, visit: &mut impl FnMut(Node<'_>)) {
             visit_type(ret, visit);
         }
         T::Named(_) => {}
+        T::AssociatedRef { inputs, outputs, .. } => {
+            for ty in inputs { visit_type(ty,visit); }
+            for arg in outputs { visit_type(&mut arg.value,visit); }
+        }
+        T::Projection(base, _) | T::EnumSubset(base, _) => visit_type(base,visit),
         T::ArrayExtent(inner, extent) => {
             visit_type(inner, visit);
             visit_expr(extent, visit);

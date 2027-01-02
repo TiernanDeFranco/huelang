@@ -5,7 +5,7 @@ fn double(n: i32) -> i32
 }
 
 fn known() -> i32 ens: [result == 32] {
-    #double[16]
+    #double(16)
 }
 
 fn counted() -> i32 ens: [result == 33] {
@@ -22,5 +22,5 @@ fn pick(input: bool) -> Option<i32> {
 }
 
 fn compile_time_absence() -> Option<i32> ens: [result == None] {
-    #pick[false]
+    #pick(false)
 }

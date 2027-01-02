@@ -1,0 +1,144 @@
+use std::gpu::resident;
+
+fn increment(v:i32,index:u32)->i32 {
+    if v<2147483647{return v+1;}
+    v
+}
+fn unsigned(v:u32,index:u32)->u32 {v.wrapping_add(index)}
+fn floating(v:f32,index:u32)->f32 {v * 0.5}
+
+// The two device-owner handles have already been closed: these children
+// must retain the *same* actual device/queue without reopening anything.
+fn signed_checks(k:resident::Kernel,a:resident::Buffer,b:resident::Buffer,
+    other:resident::Buffer,wrong:resident::Buffer)->i32
+    effects:[BorrowHandle(k,resident::close_kernel),BorrowHandle(a,resident::close_buffer),
+    BorrowHandle(b,resident::close_buffer),BorrowHandle(other,resident::close_buffer),
+    BorrowHandle(wrong,resident::close_buffer)]
+{
+    let input:[i32;8]=[-32,0,1,-1,1234,2147483645,2147483647,-2147483648];
+    let zeros:[i32;8]=[321,321,321,321,321,321,321,321];
+    let mut readback:[i32;8]=[321,321,321,321,321,321,321,321];
+    let unsigned:[u32;8]=[71,71,71,71,71,71,71,71];
+    let mut check_unsigned:[u32;8]=[0,0,0,0,0,0,0,0];
+    let too_big:[i32;9]=[0,0,0,0,0,0,0,0,0];
+    let mut large:[i32;9]=[55,55,55,55,55,55,55,55,55];
+    if resident::download(a,&mut readback)!=resident::invalid_state(){return 10;}
+    for i in 0..8{if readback[i]!=321{return 44;}}
+    if resident::upload(b,&zeros)!=resident::ok(){return 11;}
+    if resident::upload(other,&zeros)!=resident::ok(){return 12;}
+    if resident::upload(wrong,&unsigned)!=resident::ok(){return 13;}
+    // Uninitialized input and invalid capacities cannot alter destination.
+    if resident::dispatch(k,a,b,8)!=resident::invalid_state(){return 14;}
+    if resident::dispatch(k,a,b,9)!=resident::limit(){return 15;}
+    if resident::download(b,&mut readback)!=resident::ok(){return 16;}
+    for i in 0..8{if readback[i]!=321{return 17;}}
+    if resident::upload(a,&too_big)!=resident::limit(){return 18;}
+    if resident::upload(a,&unsigned)!=resident::invalid_argument(){return 19;}
+    if resident::download(wrong,&mut readback)!=resident::invalid_argument(){return 20;}
+    for i in 0..8{if readback[i]!=321{return 21;}}
+    let prefix:[i32;1]=[123];
+    if resident::upload(a,&prefix)!=resident::ok(){return 42;}
+    if resident::dispatch(k,a,b,2)!=resident::invalid_state(){return 43;}
+    if resident::upload(a,&input)!=resident::ok(){return 22;}
+    if resident::dispatch(k,a,a,8)!=resident::invalid_argument(){return 23;}
+    if resident::dispatch(k,a,other,8)!=resident::invalid_argument(){return 24;}
+    if resident::dispatch(k,other,b,8)!=resident::invalid_argument(){return 25;}
+    if resident::dispatch(k,a,wrong,8)!=resident::invalid_argument(){return 26;}
+    if resident::dispatch(k,wrong,b,8)!=resident::invalid_argument(){return 27;}
+    if resident::download(other,&mut readback)!=resident::ok(){return 28;}
+    for i in 0..8{if readback[i]!=321{return 29;}}
+    if resident::download(wrong,&mut check_unsigned)!=resident::ok(){return 30;}
+    for i in 0..8{if check_unsigned[i]!=71{return 31;}}
+    if resident::download(b,&mut readback)!=resident::ok(){return 32;}
+    for i in 0..8{if readback[i]!=321{return 33;}}
+    // Ping-pong across two resident buffers. No reinsertion of CPU results.
+    if resident::dispatch(k,a,b,8)!=resident::ok(){return 34;}
+    if resident::dispatch(k,b,a,8)!=resident::ok(){return 35;}
+    if resident::dispatch(k,a,b,8)!=resident::ok(){return 36;}
+    if resident::dispatch(k,b,a,0)!=resident::ok(){return 37;}
+    if resident::download(b,&mut large)!=resident::limit(){return 38;}
+    for i in 0..9{if large[i]!=55{return 39;}}
+    if resident::download(b,&mut readback)!=resident::ok(){return 40;}
+    for i in 0..8{
+        let want=increment(increment(increment(input[i],u32(i)),u32(i)),u32(i));
+        if readback[i]!=want{return 41;}
+    }
+    0
+}
+@fn run_signed()->i32 {
+    let mut s:i32=0;
+    let d=resident::open@(&mut s);if d.is_null(){return 1;}
+    let d2=resident::open@(&mut s);if d2.is_null(){resident::close_device(d);return 2;}
+    let k=#resident::prepare_fn[d,increment,3,&mut s];
+    if k.is_null(){resident::close_device(d2);resident::close_device(d);return 3;}
+    let a=#resident::allocate[i32,d,8,&mut s];
+    if a.is_null(){resident::close_kernel(k);resident::close_device(d2);resident::close_device(d);return 4;}
+    let b=#resident::allocate[i32,d,8,&mut s];
+    if b.is_null(){resident::close_buffer(a);resident::close_kernel(k);resident::close_device(d2);resident::close_device(d);return 5;}
+    let other=#resident::allocate[i32,d2,8,&mut s];
+    if other.is_null(){resident::close_buffer(b);resident::close_buffer(a);resident::close_kernel(k);resident::close_device(d2);resident::close_device(d);return 6;}
+    let wrong=#resident::allocate[u32,d,8,&mut s];
+    if wrong.is_null(){resident::close_buffer(other);resident::close_buffer(b);resident::close_buffer(a);resident::close_kernel(k);resident::close_device(d2);resident::close_device(d);return 7;}
+    resident::close_device(d2);resident::close_device(d);
+    let result=signed_checks(k,a,b,other,wrong);
+    resident::close_buffer(wrong);resident::close_buffer(other);resident::close_buffer(b);resident::close_buffer(a);resident::close_kernel(k);
+    result
+}
+
+fn u32_checks(k:resident::Kernel,a:resident::Buffer,b:resident::Buffer)->i32
+    effects:[BorrowHandle(k,resident::close_kernel),BorrowHandle(a,resident::close_buffer),BorrowHandle(b,resident::close_buffer)]
+{
+    let input:[u32;5]=[0,1,4294967295,10,12];
+    let mut out:[u32;5]=[777,777,777,777,777];
+    if resident::upload(a,&input)!=resident::ok(){return 51;}
+    if resident::dispatch(k,a,b,5)!=resident::ok(){return 52;}
+    if resident::dispatch(k,b,a,5)!=resident::ok(){return 53;}
+    if resident::download(a,&mut out)!=resident::ok(){return 54;}
+    for i in 0..5{ if out[i]!=unsigned(unsigned(input[i],u32(i)),u32(i)){return 55;} }
+    0
+}
+@fn run_unsigned()->i32 {
+    let mut s:i32=0;
+    let d=resident::open@(&mut s);if d.is_null(){return 80;}
+    let k=#resident::prepare_fn[d,unsigned,&mut s];
+    if k.is_null(){resident::close_device(d);return 81;}
+    let a=#resident::allocate[u32,d,5,&mut s];
+    if a.is_null(){resident::close_kernel(k);resident::close_device(d);return 82;}
+    let b=#resident::allocate[u32,d,5,&mut s];
+    if b.is_null(){resident::close_buffer(a);resident::close_kernel(k);resident::close_device(d);return 83;}
+    resident::close_device(d);
+    let result=u32_checks(k,a,b);
+    resident::close_buffer(b);resident::close_buffer(a);resident::close_kernel(k);
+    result
+}
+fn f32_checks(k:resident::Kernel,a:resident::Buffer,b:resident::Buffer)->i32
+    effects:[BorrowHandle(k,resident::close_kernel),BorrowHandle(a,resident::close_buffer),BorrowHandle(b,resident::close_buffer)]
+{
+    let input:[f32;5]=[-4.0,0.5,1.0,4.0,16.0];
+    let mut out:[f32;5]=[777.0,777.0,777.0,777.0,777.0];
+    if resident::upload(a,&input)!=resident::ok(){return 61;}
+    if resident::dispatch(k,a,b,5)!=resident::ok(){return 62;}
+    if resident::dispatch(k,b,a,5)!=resident::ok(){return 63;}
+    if resident::download(a,&mut out)!=resident::ok(){return 64;}
+    for i in 0..5{ if out[i]!=floating(floating(input[i],u32(i)),u32(i)){return 65;} }
+    0
+}
+@fn run_float()->i32 {
+    let mut s:i32=0;
+    let d=resident::open@(&mut s);if d.is_null(){return 90;}
+    let k=#resident::prepare_fn[d,floating,7,&mut s];
+    if k.is_null(){resident::close_device(d);return 91;}
+    let a=#resident::allocate[f32,d,5,&mut s];
+    if a.is_null(){resident::close_kernel(k);resident::close_device(d);return 92;}
+    let b=#resident::allocate[f32,d,5,&mut s];
+    if b.is_null(){resident::close_buffer(a);resident::close_kernel(k);resident::close_device(d);return 93;}
+    resident::close_device(d);
+    let result=f32_checks(k,a,b);
+    resident::close_buffer(b);resident::close_buffer(a);resident::close_kernel(k);
+    result
+}
+@fn main()->i32 {
+    let a=run_signed@();if a!=0{return a;}
+    let b=run_unsigned@();if b!=0{return b;}
+    run_float@()
+}

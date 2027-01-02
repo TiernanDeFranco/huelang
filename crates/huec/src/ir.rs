@@ -109,6 +109,15 @@ pub struct Record {
     definition: RecordDefinition,
     fingerprint: [u8; 32],
     contains_prefix: bool,
+    #[serde(default)]
+    enum_subset: Option<EnumSubset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) struct EnumSubset {
+    pub mask: u128,
+    /// Declaration-order canonical names, never caller alias spellings.
+    pub names: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -201,6 +210,7 @@ impl Record {
                     .any(|f| f.ty.contains_inline_prefix()),
             definition,
             fingerprint: hash.0.finalize().into(),
+            enum_subset: None,
         }
     }
 
@@ -224,6 +234,34 @@ impl Record {
         self.enum_payloads.is_some() || self.enum_variant.is_some()
     }
 
+    pub(crate) fn enum_subset(&self) -> Option<&EnumSubset> { self.enum_subset.as_ref() }
+
+    /// Same nominal parent and exact physical layout, but a distinct set of
+    /// legal discriminants. Singleton and full-set canonicalization happens
+    /// before creating this record.
+    pub(crate) fn with_enum_subset(&self, subset: EnumSubset) -> Self {
+        debug_assert!(self.enum_payloads.is_some() && self.enum_variant.is_none());
+        debug_assert!(subset.mask.count_ones() as usize == subset.names.len());
+        let mut record=Self::new(self.definition.clone());
+        let mut hash=RecordHasher(Sha256::new());
+        hash.write(&record.fingerprint);
+        hash.write(b"hue-enum-subset-v1");
+        subset.hash(&mut hash);
+        record.fingerprint=hash.0.finalize().into();
+        record.enum_subset=Some(subset);
+        record
+    }
+
+    pub(crate) fn same_enum_representation(&self, other:&Self)->bool{
+        self.enum_payloads.is_some()&&other.enum_payloads.is_some()
+            &&self.definition==other.definition
+    }
+
+    pub(crate) fn allows_enum_tag(&self, tag:usize)->bool{
+        self.enum_subset.as_ref().is_none_or(|set|tag<128&&set.mask&(1u128<<tag)!=0)
+    }
+
+
     pub(crate) fn kind_name(&self) -> &'static str {
         if self.is_enum_type() {
             "enum"
@@ -244,7 +282,8 @@ impl Record {
         } else {
             crate::layout::record(&definition.fields, 1)
         };
-        Self::new(definition)
+        let result=Self::new(definition);
+        if let Some(subset)=&self.enum_subset {result.with_enum_subset(subset.clone())}else{result}
     }
 }
 
@@ -397,7 +436,8 @@ impl Type {
                 element.heap_payload() && crate::layout::value(self).is_some()
             }
             Self::Record(record) => {
-                record.prefix.is_none()
+                record.enum_subset().is_none()
+                    && record.prefix.is_none()
                     && record
                         .native_layout()
                         .is_some_and(|layout| layout.align <= MAX_HOSTED_ALIGNMENT)
@@ -492,6 +532,31 @@ impl Type {
         }
     }
 
+    pub(crate) fn contains_enum_subset(&self)->bool{
+        match self {
+            Self::Record(r)=>r.enum_subset().is_some() || r.type_args.iter().any(Self::contains_enum_subset) || r.fields.iter().any(|f|f.ty.contains_enum_subset()),
+            Self::Inline(t,_)|Self::Option(t)|Self::HeapArray(t)|Self::Owner(t)|Self::Slice(t)
+            |Self::SlotMap(t,_)|Self::DataArray(t,_)|Self::Simd(t,_)|Self::SimdMask(t,_)
+            |Self::Shared(t,_)|Self::Watch(t,_)|Self::Ptr{inner:t,..}|Self::RawPtr{inner:t,..}=>t.contains_enum_subset(),
+            Self::Function{params,ret,..}=>params.iter().any(Self::contains_enum_subset)||ret.contains_enum_subset(),
+            _=>false,
+        }
+    }
+
+    /// The initial owner-subset profile is direct by-value (including the
+    /// existing Option transfer wrapper), not arbitrary storage or callbacks.
+    pub(crate) fn contains_owning_enum_subset(&self)->bool{
+        match self {
+            Self::Record(r)=>(r.enum_subset().is_some()&&self.needs_drop())
+                ||r.fields.iter().any(|f|f.ty.contains_owning_enum_subset())
+                ||r.type_args.iter().any(Self::contains_owning_enum_subset),
+            Self::Inline(t,_)|Self::Option(t)|Self::HeapArray(t)|Self::Owner(t)|Self::Slice(t)
+            |Self::SlotMap(t,_)|Self::HashMap(t)|Self::DataArray(t,_)|Self::Simd(t,_)|Self::SimdMask(t,_)
+            |Self::Shared(t,_)|Self::Watch(t,_)|Self::Ptr{inner:t,..}|Self::RawPtr{inner:t,..}=>t.contains_owning_enum_subset(),
+            Self::Function{params,ret,..}=>params.iter().any(Self::contains_owning_enum_subset)||ret.contains_owning_enum_subset(),
+            _=>false,
+        }
+    }
     pub fn is_copy(&self) -> bool {
         match self {
             Self::Record(record) => {
@@ -576,6 +641,7 @@ impl fmt::Display for Type {
                     }
                     f.write_str(">")?;
                 }
+                if let Some(set)=record.enum_subset(){write!(f,"[{}]",set.names.join(", "))?;}
                 Ok(())
             }
             Self::TraitRef(trait_object) => write!(f, "&{}", trait_object.name),
@@ -1296,7 +1362,14 @@ pub enum ExprKind {
     DataRemove(Box<Expr>,Box<Expr>),
     /// Immutable file snapshot in static native storage.
     AssetBytes(std::sync::Arc<[u8]>),
+    /// Interstitial staged request, never a native or cached executable value.
+    GpuKernelArtifact(#[serde(with="embedded_code")] GpuKernelRequest),
+    /// A verifier-checked refinement or widening of the same Copy enum layout.
+    EnumRetype(Box<Expr>),
 }
+
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]
+pub struct GpuKernelRequest {pub function:usize,pub width:u32}
 
 /// Runtime operands only. Proof expressions carry additional children that
 /// must stay out of native lowering and optimization.
@@ -1310,6 +1383,7 @@ macro_rules! runtime_children_impl {
             | E::Deref(value)
             | E::Neg(value)
             | E::IntCast(value)
+            | E::EnumRetype(value)
             | E::Not(value)
             | E::Len(value)
             | E::DataCapacity(value)
@@ -1396,7 +1470,7 @@ macro_rules! runtime_children_impl {
             E::Int(_)
             | E::Bool(_)
             | E::Char(_)
-            | E::Text(_) | E::AssetBytes(_)
+            | E::Text(_) | E::AssetBytes(_) | E::GpuKernelArtifact(_)
             | E::None
             | E::Unit
             | E::Local(_)
@@ -2425,7 +2499,7 @@ fn summarize_expr(expr: &Expr, effects: &mut Effects, calls: &mut CalleeUses, st
                 summarize_expr(value, effects, calls, staging);
             }
         }
-        E::Comptime(_) | E::ComptimeBlock(_) => *staging = true,
+        E::Comptime(_) | E::ComptimeBlock(_) | E::GpuKernelArtifact(_) => *staging = true,
         E::Field(value, _)
         | E::RawIsNull(value)
         | E::RawToRef { pointer: value, .. }
@@ -2434,6 +2508,7 @@ fn summarize_expr(expr: &Expr, effects: &mut Effects, calls: &mut CalleeUses, st
         | E::Deref(value)
         | E::Neg(value)
         | E::IntCast(value)
+            | E::EnumRetype(value)
         | E::Not(value)
         | E::Len(value)
         | E::DataCapacity(value)

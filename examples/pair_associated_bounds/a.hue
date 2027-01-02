@@ -1,0 +1,4 @@
+use protocol::Graph;
+use model::Counter;
+pub impl Graph<u32>[Node=u32] for Counter{fn node(self,input:u32)->u32{input}}
+pub impl Graph<u16>[Node=u16] for Counter{fn node(self,input:u16)->u16{input}}

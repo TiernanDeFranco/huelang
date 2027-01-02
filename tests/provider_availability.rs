@@ -63,7 +63,7 @@ fn reached_explicit_unavailability_rejects_transitive_address_callback_trait_ctf
         "fn get()->u32{Service::future()} fn forward()->u32{get()} fn main()->i32{if forward()==0{0}else{1}}",
         "fn main()->i32{let cb:fn()->u32=Service::future;if cb()==0{0}else{1}}",
         "fn get()->u32{Service::future()} fn main()->i32{let cb:fn()->u32=get;if cb()==0{0}else{1}}",
-        "fn get()->u32{Service::future()} fn main()->i32{let n=#get[];if n==42{42}else{1}}",
+        "fn get()->u32{Service::future()} fn main()->i32{let n=#get();if n==42{42}else{1}}",
         "ffi export fn read_service()->u32{Service::future()} fn main()->i32{0}",
         "trait Measure{fn measure(&self)->u32;} struct Item{value:u32} impl Measure for Item{fn measure(&self)->u32{Service::future()}} fn read(item:&Measure)->u32{item.measure()} fn main()->i32{let item=Item{value:0};let witness:&Measure=&item;if read(witness)==0{0}else{1}}",
         "trusted ffi fn invoke(cb:fn(i32)->u32,n:i32)->u32 effects:[Call(cb)];fn callback(n:i32)->u32{Service::future()} fn main()->i32{if invoke(callback,0)==0{0}else{1}}",
@@ -130,7 +130,7 @@ fn available_then_explicitly_unavailable_same_target_and_persistent_cache_never_
     valid(&f.check(&mut s));valid(&f.check(&mut fresh));
     // A cached compile-time result also must not survive the same-target
     // method becoming explicitly unavailable.
-    let staged="fn get()->u32{Service::future()} fn main()->i32{let n=#get[];if n==17{17}else{1}}";
+    let staged="fn get()->u32{Service::future()} fn main()->i32{let n=#get();if n==17{17}else{1}}";
     f.write("main.hue",&format!("{DECL}{complete}{LINUX}{staged}"));
     valid(&f.check(&mut s));
     f.write("main.hue",&format!("{DECL}{WIN}{LINUX}{staged}"));

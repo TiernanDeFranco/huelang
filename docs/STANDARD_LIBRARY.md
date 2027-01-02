@@ -1795,6 +1795,28 @@ excluded from that domain to preserve provenance restrictions. Generic
 identity functions can return the same numeric vector without converting
 it to an array. No runtime type dispatch or reflection is introduced.
 
+## Noncryptographic hashing
+
+`std::hash` reexports the existing generic `MapKey`, `hash` and
+`combine_hash` key policy; it does not change map hashing. Explicit
+byte algorithms are FNV-1a-64 and MurmurHash3 x86_32 (little-endian,
+seed zero by default). Both expose allocation-free, caller-owned value
+states: `Fnv1a64::new()` or `Murmur3_32::new(seed)`, followed by
+`state.update(bytes).finish()`. Updates return the new state.
+One-shot functions are `fnv1a64(bytes)`, `murmur3_32(bytes)`
+and `murmur3_32_seeded(bytes,seed)`.
+
+Arbitrary-length byte updates and `murmur3_32_words(input,output)`
+use a portable, allocation-free native C provider. The latter hashes
+each input u32 as four little-endian bytes, requires disjoint slices,
+and returns false without writes if their lengths differ. Targets
+without that C linkage can use pure verified Hue `update_byte`,
+FNV's bounded `update_chunk` (at most 32 bytes), and
+`murmur3_32_word`. These pure operations work without an allocator.
+
+Neither algorithm is a cryptographic digest or provides keyed collision
+resistance. Use `std::crypto` for cryptographic purposes.
+
 ## Cryptography (hosted)
 
 The provider-backed [cryptography module](CRYPTOGRAPHY.md) exposes system

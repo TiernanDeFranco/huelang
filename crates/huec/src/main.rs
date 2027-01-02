@@ -79,6 +79,8 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --c-library-path DIRECTORY   Add a C library search directory (build only, repeatable)
   --c-define NAME[=VALUE]       Define a foreign C preprocessor macro (repeatable)
   --c-cache                    Reuse eligible native C objects (Windows or Apple Silicon)
+  --c-hermetic-cache           Windows: closed snapshot of external C inputs; skip repeat preprocessing
+  --c-hermetic-root DIRECTORY  Add explicit snapshot-only directory (repeatable; not a C include flag)
   --debug-artifact FILE        Save an unstripped copy of the release image
   --link-map FILE              Save the native link map
   --deny-trusted-c              Deny trusted C at build time
@@ -429,6 +431,8 @@ fn run() -> Result<bool, String> {
                 native.c_defines.push(definition);
             }
             Some("--c-cache") => native.c_cache = true,
+            Some("--c-hermetic-cache") => {native.c_cache = true;native.c_hermetic_cache = true;},
+            Some("--c-hermetic-root") => native.c_hermetic_roots.push(args.next().filter(|v| !v.is_empty()).ok_or("--c-hermetic-root needs a directory")?.into()),
             Some("--deny-trusted-c") => native.deny_trusted_c = true,
             Some("--instrument-trust") => native.optimizations.instrument_trust = true,
             Some("--allow-trusted-c") => {
@@ -670,6 +674,7 @@ fn run() -> Result<bool, String> {
         || native.jobs.is_some()
         || !native.c_library_paths.is_empty()
         || native.c_cache
+        || !native.c_hermetic_roots.is_empty()
         || native.deny_trusted_c
         || !native.allow_c_interfaces.is_empty()
     {
@@ -680,6 +685,8 @@ fn run() -> Result<bool, String> {
     if native.shared_cache.is_some() && proof_cache.is_some() {
         return Err("choose --shared-cache DIR or --proof-cache FILE".into());
     }
+    let adaptive_default_shared=native.shared_cache.is_none()&&proof_cache.is_none()
+        &&proof_budget.is_none()&&!clean&&!explain_cache;
     if native.shared_cache.is_none() && proof_cache.is_none() && !matches!(command, "lex" | "parse")
     {
         native.shared_cache = match env::var_os("HUE_CACHE_DIR") {
@@ -883,6 +890,7 @@ fn run() -> Result<bool, String> {
         deny_unchecked,
         test_docs,
         proof_budget,
+        adaptive_default_shared,
         c_clang,
         explain_cache,
         clean,
@@ -1290,6 +1298,7 @@ struct TargetCommand<'a> {
     deny_unchecked: bool,
     test_docs: bool,
     proof_budget: Option<usize>,
+    adaptive_default_shared:bool,
     c_clang: Option<PathBuf>,
     explain_cache: bool,
     clean: bool,
@@ -1319,6 +1328,10 @@ impl TargetCommand<'_> {
             }
         }
         if matches!(self.command, "build" | "run") {
+            if !options.c_hermetic_roots.is_empty() && !options.c_hermetic_cache {return Err("hermetic C roots require --c-hermetic-cache or build.c_hermetic_cache=true".into());}
+            #[cfg(windows)]
+            if options.c_hermetic_cache {build::validate_hermetic_roots(&options.c_hermetic_roots)?;}
+            if options.c_hermetic_cache && (!cfg!(windows) || self.clean || options.external.is_some() || options.ape || options.firmware.is_some() || options.emit_header || options.shared_cache.is_none()) {return Err("--c-hermetic-cache requires Windows hosted build with shared cache, not --clean or external target".into());}
             if self.clean {
                 options.c_cache = false;
             } else if let Some(cache) = cache {
@@ -1352,7 +1365,9 @@ fn apply_build_defaults(
         options.select_default_backend();
     }
     options.jobs = options.jobs.or(defaults.jobs);
-    options.c_cache |= defaults.c_cache.unwrap_or(false);
+    options.c_hermetic_cache |= defaults.c_hermetic_cache.unwrap_or(false);
+    options.c_cache |= defaults.c_cache.unwrap_or(false) || options.c_hermetic_cache;
+    options.c_hermetic_roots.splice(..0, defaults.c_hermetic_roots.iter().cloned());
     options
         .c_includes
         .splice(..0, defaults.c_includes.iter().cloned());
@@ -1394,6 +1409,7 @@ fn run_target(
         deny_unchecked,
         test_docs,
         proof_budget,
+        adaptive_default_shared,
         ref c_clang,
         explain_cache,
         clean,
@@ -1448,7 +1464,8 @@ fn run_target(
     };
     if !clean && let Some(proof_cache) = proof_cache {
         if native.shared_cache.is_some() {
-            session.set_shared_proof_cache_path(proof_cache);
+            if adaptive_default_shared{session.set_default_shared_proof_cache_path(proof_cache);}
+            else{session.set_shared_proof_cache_path(proof_cache);}
         } else {
             session.set_proof_cache_path(proof_cache);
         }
@@ -1557,8 +1574,11 @@ fn run_target(
         }
         if !json && (explain_cache || result.persistent_cache.is_some()) {
             if let Some(stats) = result.persistent_cache {
+                let cheap_suffix=if stats.skipped_cheap>0{
+                    format!("  {} cheap bypass",stats.skipped_cheap)
+                }else{String::new()};
                 eprintln!(
-                    "pass {pass}  persistent proof cache {}  {} hit / {} miss  {} written{}",
+                    "pass {pass}  persistent proof cache {}  {} hit / {} miss  {} written{}{}",
                     stats.status,
                     stats.hits,
                     stats.misses,
@@ -1567,7 +1587,8 @@ fn run_target(
                         "  write failed"
                     } else {
                         ""
-                    }
+                    },
+                    cheap_suffix
                 );
             }
             for (id, &decision) in result.cache_decisions.iter().enumerate() {

@@ -1,0 +1,31 @@
+use protocol::{Tagged,Ready,Reader,Wrap,Defaulted,First,Other,Holder};
+struct Counter {value:u32}
+struct Token {value:u32}
+struct Boxed<T> {value:T}
+impl Tagged for Token {fn tag(&self)->u32 {self.value}}
+impl Ready for Counter {fn ready(&self)->u32 {self.value}}
+impl Reader<u32>[Out=Token] for Counter where Self:Ready {
+    fn read(&self,input:u32)->Token {Token{value:input}}
+}
+impl<T:Copy> Wrap[T] for Boxed<T> where T:Tagged {
+    fn get(&self)->T {self.value}
+}
+impl<T=U,U=u16> Defaulted[T] for Counter {
+    fn value(&self)->T {19}
+}
+impl First[u32] for Token {fn first(&self)->u32 {self.value}}
+impl Other[u16] for Token {fn other(&self)->u16 {1}}
+impl Holder<Token> for Counter {fn make(&self)->u32 {29}}
+fn read<R:Reader<u32>>(value:&R)->R[Out] {value.read(7)}
+fn wrap<W:Wrap>(value:&W)->W[Item] {value.get()}
+fn defaulted<D:Defaulted>(value:&D)->D[Item] {value.value()}
+fn holder<H:Holder<Token>>(value:&H)->H[Out] {value.make()}
+fn main()->i32 {
+    let c=Counter{value:0};
+    let token=read(&c);
+    let box:Boxed<Token>=Boxed{value:Token{value:11}};
+    let b=wrap(&box);
+    let d=defaulted(&c);
+    let h=holder(&c);
+    if token.value==7 && b.value==11 && d==19 && h==29 {0}else{1}
+}

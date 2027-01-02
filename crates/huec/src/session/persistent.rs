@@ -79,6 +79,9 @@ pub struct PersistentCacheStats {
     pub decoded_bytes_after: u64,
     pub retained: usize,
     pub skipped_for_budget: usize,
+    /// Tiny independently re-verified bodies intentionally not persisted
+    /// by the automatic shared-cache policy. These are not cache hits.
+    pub skipped_cheap: usize,
     /// Shared snapshot entries already validated and reused without re-encoding.
     pub reused_without_reencode: usize,
     /// Maximum concurrent fingerprint workers used in a verification layer.

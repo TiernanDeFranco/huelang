@@ -4,7 +4,7 @@
         if pick_first { first } else { second }
     }
 
-    let answer = #choose[17, 25, false];
+    let answer = #choose(17, 25, false);
 
 The typed compile-time evaluator specializes the concrete Copy argument
 and executes the ordinary function's checked control flow. The example

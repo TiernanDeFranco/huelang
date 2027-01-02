@@ -79,7 +79,7 @@ pub(in crate::resolve) fn expand_declaration_macros(loader: &mut Loader<'_>) {
             loader.diagnostics.push(error(invocation.span, "declaration macros require one brace-delimited input block"));
             continue;
         };
-        let Ok((Target::Macro(id), _)) = loader.project.lookup(module, &invocation.path) else {
+        let Ok((Target::Macro(id), _)) = loader.project.lookup_macro(module, &invocation.path) else {
             loader.diagnostics.push(error(invocation.span, "cannot resolve declaration-block macro"));
             continue;
         };
@@ -307,7 +307,7 @@ impl BlockEval<'_> {
                 let value = self.eval(record, locals)?;
                 if !value.single_record { return Err(error(record.span, "annotate_record needs exactly one struct")); }
                 let E::Path(path) = &attribute.kind else { return Err(error(attribute.span, "annotate_record needs a resolved macro path")); };
-                let Ok((Target::Macro(id), visibility)) = self.project.lookup(self.definition_module, path) else {
+                let Ok((Target::Macro(id), visibility)) = self.project.lookup_macro(self.definition_module, path) else {
                     return Err(error(attribute.span, "cannot resolve procedural record attribute"));
                 };
                 let Some(id) = self.project.macro_for_role(id, StandardItem::SyntaxStruct) else { return Err(error(attribute.span, "macro has no record-attribute role")); };
@@ -359,7 +359,7 @@ impl BlockEval<'_> {
                 let mut targets = Vec::new();
                 for wanted in macros {
                     let E::Path(path) = &wanted.kind else { return Err(error(wanted.span, "expected a resolved macro path")); };
-                    let Ok((Target::Macro(id), visibility)) = self.project.lookup(self.definition_module, path) else {
+                    let Ok((Target::Macro(id), visibility)) = self.project.lookup_macro(self.definition_module, path) else {
                         return Err(error(wanted.span, "cannot resolve contextual macro"));
                     };
                     let entry = &self.project.macros[id];
@@ -563,7 +563,7 @@ impl BlockEval<'_> {
                     j += 1;
                 }
                 if path.is_empty() || !tokens.get(j).is_some_and(|open| open.kind == K::LBracket) { continue; }
-                let Ok((Target::Macro(id), _)) = self.project.lookup(self.invocation_module, &path) else { continue; };
+                let Ok((Target::Macro(id), _)) = self.project.lookup_macro(self.invocation_module, &path) else { continue; };
                 if !targets.contains(&id) { continue; }
                 let mut depth = 0usize;
                 let mut commas = 0usize;

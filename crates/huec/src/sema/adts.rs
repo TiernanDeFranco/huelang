@@ -133,7 +133,7 @@ impl Lower<'_> {
         let Type::Record(record) = ty else {
             return None;
         };
-        let (name, _) = record.enum_variant.as_ref()?;
+        let name=if let Some((name,_))=&record.enum_variant{name}else if record.enum_subset().is_some(){&record.name}else{return None};
         let parent = self.project.enums.keys().copied().find(|id| {
             matches!(&self.record_types[*id], Type::Record(candidate)
                 if candidate.name == *name && candidate.module == record.module)
@@ -521,6 +521,13 @@ impl Lower<'_> {
             return error_expr(span);
         }
         let expected = self.nominal_type(parent, &args);
+        if let (Type::Record(actual),Type::Record(parent))=(&value.ty,&expected)
+            && actual.enum_subset().is_some()&&actual.same_enum_representation(parent){
+            if !actual.allows_enum_tag(tag){
+                self.error("HUE-T016","Variant test names an excluded enum subset member",span);return error_expr(span);
+            }
+            return tag_test(value,tag,span);
+        }
         let value = self.coerce(value, &expected);
         if value.ty == Type::Error {
             return value;
@@ -548,12 +555,19 @@ impl Lower<'_> {
             return None;
         };
         let span = value.span;
+        if (actual.enum_subset().is_some()||target.enum_subset().is_some())&&actual.same_enum_representation(target){
+            return Some(ex(K::EnumRetype(Box::new(value.clone())),expected.clone(),span));
+        }
         if let Some((name, tag)) = &actual.enum_variant
             && target.name == *name
             && target.module == actual.module
             && actual.type_args == target.type_args
             && let Some(payloads) = &target.enum_payloads
         {
+            if !target.allows_enum_tag(*tag){
+                self.error("HUE-T016","Variant is excluded by the destination enum subset",span);
+                return Some(error_expr(span));
+            }
             let slots = if let Some(field) = payloads[*tag] {
                 vec![
                     (0, ex(K::Int(*tag as u128), tag_type(target), span)),
@@ -570,6 +584,10 @@ impl Lower<'_> {
             && actual.type_args == target.type_args
             && let Some(payloads) = &actual.enum_payloads
         {
+            if !actual.allows_enum_tag(*tag){
+                self.error("HUE-T016","Variant is excluded by the source enum subset",span);
+                return Some(error_expr(span));
+            }
             return Some(if let Some(field) = payloads[*tag] {
                 ex(
                     K::Field(Box::new(value.clone()), field),
@@ -630,7 +648,7 @@ impl Lower<'_> {
             .as_ref()
             .map_or(record.name.as_str(), |(name, _)| name);
         let Some((&parent, variants)) = self.project.enums.iter().find(|(id, _)| {
-            matches!(&self.record_types[**id], Type::Record(candidate) if candidate.name == name)
+            matches!(&self.record_types[**id], Type::Record(candidate) if candidate.name == name&&candidate.module==record.module)
         }) else {
             return error_expr(span);
         };
@@ -657,7 +675,7 @@ impl Lower<'_> {
                         );
                         return error_expr(span);
                     };
-                    if owner != parent || refined.is_some_and(|only| tag != only) {
+                    if owner != parent || refined.is_some_and(|only| tag != only) || !record.allows_enum_tag(tag) {
                         self.error(
                             "HUE-T017",
                             "variant pattern does not belong to the subject type",
@@ -686,7 +704,7 @@ impl Lower<'_> {
                 ast::MatchPattern::Wildcard => {
                     let mut useful = false;
                     for (tag, slot) in slots.iter_mut().enumerate() {
-                        if refined.is_none_or(|only| only == tag) && slot.is_none() {
+                        if refined.is_none_or(|only| only == tag) && record.allows_enum_tag(tag) && slot.is_none() {
                             *slot = Some(index);
                             useful = true;
                         }
@@ -715,7 +733,7 @@ impl Lower<'_> {
         let missing: Vec<_> = slots
             .iter()
             .enumerate()
-            .filter(|(tag, slot)| refined.is_none_or(|only| only == *tag) && slot.is_none())
+            .filter(|(tag, slot)| refined.is_none_or(|only| only == *tag) && record.allows_enum_tag(*tag) && slot.is_none())
             .map(|(tag, _)| {
                 let variant = &variants[tag];
                 if self.project.visible(

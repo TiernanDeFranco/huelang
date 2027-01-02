@@ -1,0 +1,43 @@
+trait Graph<Input>[Node] {
+    pub fn node(&self, input:Input)->Node;
+}
+
+struct Counter {value:u32}
+struct Single {value:u8}
+struct Boxed<T> {value:T}
+struct InputOnly {unused:u8}
+
+// These are distinct caller input applications of the same receiver.
+impl Graph<u32>[Node=u32] for Counter {
+    fn node(&self,input:u32)->u32 {input}
+}
+impl Graph<u16>[Node=u16] for Counter {
+    fn node(&self,input:u16)->u16 {input}
+}
+impl Graph<u8>[Node=u8] for Single {
+    fn node(&self,input:u8)->u8 {self.value}
+}
+impl<T> Graph<T>[Node=T] for Boxed<T> {
+    fn node(&self,input:T)->T {self.value}
+}
+// Here the receiver alone cannot infer the caller input argument.
+impl<T> Graph<T>[Node=T] for InputOnly {
+    fn node(&self,input:T)->T {input}
+}
+
+fn get32<G:Graph<u32>>(graph:&G)->G[Node] {graph.node(37)}
+fn get16<G:Graph<u16>[Node=u16]>(graph:&G)->G[Node] {graph.node(11)}
+
+fn main()->i32 {
+    let counter=Counter{value:1};
+    let a=get32(&counter);
+    let b=get16(&counter);
+    let qualified=Graph::<u32>::Counter::node(&counter,41);
+    let single=Single{value:9};
+    let c:Single[Node]=Graph::<u8>::Single::node(&single,1);
+    let boxed:Boxed<u32>=Boxed{value:52};
+    let d:Boxed<u32>[Node]=get32(&boxed);
+    let input=InputOnly{unused:0};
+    let e=get32(&input);
+    if a==37 && b==11 && qualified==41 && c==9 && d==52 && e==37 {0}else{1}
+}

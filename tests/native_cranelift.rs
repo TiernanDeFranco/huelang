@@ -8802,12 +8802,11 @@ fn bracketed_metadata_does_not_become_a_standalone_declaration_macro() {
 }
 
 #[test]
-fn old_metadata_and_macro_calls_offer_exact_repairs() {
+fn old_metadata_offers_exact_repairs() {
     use hue::syntax::parse;
     let cases=[
       ("struct Inner{pub x:i32}\r\nstruct Outer{\r\n/* \u{1f3b1} */ #forward[] pub inner:Inner\r\n}\r\nfn main()->i32{0}","#forward[]","#[forward]"),
       ("#abi[C]\r\nstruct Point{pub x:i32}\r\nfn main()->i32{0}","#abi[C]","#[abi(C)]"),
-      ("macro keep{($v:expr)=>{$v}} fn main()->i32{#keep(1)}","#keep(1)","#keep[1]"),
     ];
     for (source,old,new) in cases{
         let (_,errors)=parse(0,source);
@@ -8823,6 +8822,161 @@ fn old_metadata_and_macro_calls_offer_exact_repairs() {
         let checked=Session::one_shot().check(&fixture.0,Settings::default());
         assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
     }
+}
+
+#[test]
+fn staged_function_and_macro_delimiters_follow_resolved_names() {
+    let fixture = Fixture::new("fn main() {}");
+    fixture.write("defs.hue", "pub fn scalar(v:i32)->i32 {v} pub macro literal{($v:expr)=>{$v}}");
+    let source = r#"
+        use defs::scalar as call;
+        use defs::literal as expand;
+        fn identity<T:Copy>(v:T)->T {v}
+        fn main()->i32 {
+            let a = #call(4);
+            let b = #defs::scalar(#expand[5]);
+            let c = #identity(6);
+            let d = #{ let mut i:i32=0; while i<3 { i+=1; } i };
+            {
+                use defs::scalar as local;
+                let e = #local(local(2));
+                #[assert(e==2)];
+            }
+            #[assert(a==4 && b==5 && c==6 && d==3)];
+            scalar_runtime(a)
+        }
+        fn scalar_runtime(v:i32)->i32 {v}
+    "#;
+    fixture.write("main.hue", source);
+    let mut session = Session::default();
+    let valid = session.check(&fixture.0, Settings::default());
+    assert!(valid.diagnostics.is_empty(), "{:#?}", valid.diagnostics);
+    assert!(native::emit(&valid).is_ok());
+    for (old, new) in [
+        ("#call(4)", "#call[4]"),
+        ("#defs::scalar(#expand[5])", "#defs::scalar[#expand[5]]"),
+        ("#identity(6)", "#identity[6]"),
+        ("#expand[5]", "#expand(5)"),
+        ("#local(local(2))", "#local[local(2)]"),
+    ] {
+        let invalid = source.replace(old, new);
+        fixture.write("main.hue", &invalid);
+        let warm = session.check(&fixture.0, Settings::default());
+        let cold = Session::one_shot().check(&fixture.0, Settings::default());
+        assert_eq!(warm.diagnostics, cold.diagnostics);
+        let repair = warm.diagnostics.iter().find(|d|
+            d.code == "HUE-P001" && d.help.iter().any(|h| h.contains(old)))
+            .unwrap_or_else(|| panic!("{invalid}: {:#?}", warm.diagnostics));
+        assert_eq!(&invalid[repair.span.start..repair.span.end], new);
+    }
+    fixture.write("main.hue", "fn main() { let f=1; let x=#f(); }");
+    let shadow = session.check(&fixture.0, Settings::default());
+    assert!(shadow.diagnostics.iter().any(|d|d.code=="HUE-X012"), "{:#?}", shadow.diagnostics);
+    fixture.write("main.hue", "struct Example {n:i32} fn main(){let n=#std::syntax::field_count(Example);}");
+    let intrinsic = session.check(&fixture.0, Settings::default());
+    assert!(intrinsic.diagnostics.iter().any(|d|d.code=="HUE-P001" &&
+        d.help.iter().any(|h|h.contains("#std::syntax::field_count[Example]"))), "{:#?}", intrinsic.diagnostics);
+    fixture.write("main.hue", source);
+    assert!(session.check(&fixture.0, Settings::default()).diagnostics.is_empty());
+}
+
+#[test]
+fn function_and_macro_namespaces_resolve_same_spellings_and_aliases() {
+    let fixture = Fixture::new("fn main() {}");
+    fixture.write("both.hue", r#"
+        pub fn double(v:i32)->i32 {v}
+        pub macro double { ($v:expr)=>{19} }
+        pub fn only_function(v:i32)->i32 {v}
+        pub macro only_macro { ($v:expr)=>{23} }
+        pub fn visible(v:i32)->i32 {v}
+        macro visible { ($v:expr)=>{91} }
+        pub macro inverse { ($v:expr)=>{31} }
+        fn inverse(v:i32)->i32 {v}
+    "#);
+    fixture.write("values.hue", "pub fn pair(v:i32)->i32{v} pub fn only_function(v:i32)->i32{v}");
+    fixture.write("restricted.hue", "pkg fn mixed(v:i32)->i32{v} pub macro mixed{($v:expr)=>{33}}");
+    fixture.write("patterns.hue", "pub macro pair{($v:expr)=>{17}} pub macro only_macro{($v:expr)=>{27}}");
+    fixture.write("bridge.hue", "pub use both::double as duo; pub use values::pair; pub use patterns::pair; pub use both::visible;");
+    let source = r#"
+        use both::double as imported;
+        use values::pair as pair;
+        use patterns::pair as pair;
+        use bridge::duo as forwarded;
+        use both::visible;
+        use both::inverse;
+        use both as prefix;
+        use patterns::pair as prefix;
+        fn double<T:Copy>(v:T)->T{v}
+        macro double {($v:expr)=>{29}}
+        fn main()->i32{
+            let a=#double(4);
+            let generic=#double::<i32>(3);
+            #[assert(generic==3)];
+            let b=#double[4];
+            let c=double(5);
+            let d=#both::double(6);
+            let e=#both::double[6];
+            let f=#imported(7);
+            let g=#imported[7];
+            let h=#pair(8);
+            let i=#pair[8];
+            let j=#forwarded(9);
+            let k=#forwarded[9];
+            let l=#visible(10);
+            let m=#inverse[10];
+            let n2=#bridge::pair(12);
+            let n3=#bridge::pair[12];
+            let n4=#bridge::visible(13);
+            let n5=#prefix::double(14);
+            let n6=#prefix[14];
+            #[assert(n2==12 && n3==17 && n4==13 && n5==14 && n6==17)];
+            #[assert(a==4 && b==29 && d==6 && e==19 && f==7 && g==19)];
+            #[assert(h==8 && i==17 && j==9 && k==19 && l==10 && m==31)];
+            {
+                use values::pair as scoped;
+                use patterns::pair as scoped;
+                let n=#scoped(11);
+                let o=#scoped[11];
+                #[assert(n==11 && o==17)];
+            }
+            let double=12;
+            let q=#double[0];
+            let imported=13;
+            let p=#imported[12];
+            #[assert(q==29 && double==12 && p==19 && imported==13)];
+            if c==5 {0}else{1}
+        }
+    "#;
+    fixture.write("main.hue", source);
+    let mut session=Session::default();
+    let valid=session.check(&fixture.0,Settings::default());
+    assert!(valid.diagnostics.is_empty(),"{:#?}",valid.diagnostics);
+    assert!(native::emit(&valid).is_ok());
+    for (invalid, code, hint) in [
+        ("use both::only_function; fn main()->i32{#only_function[1]}", "HUE-P001", Some("#only_function(1)")),
+        ("use both::only_macro; fn main()->i32{#only_macro(1)}", "HUE-P001", Some("#only_macro[1]")),
+        ("fn main()->i32{#both::visible[1]}", "HUE-P001", None),
+        ("fn main()->i32{#both::inverse(1)}", "HUE-P001", Some("#both::inverse[1]")),
+        ("use both::only_function as clash; use values::only_function as clash; fn main(){}", "HUE-R003", None),
+        ("use both::only_macro as clash; use patterns::only_macro as clash; fn main(){}", "HUE-R003", None),
+        ("pub use restricted::mixed; fn main(){}", "HUE-R004", None),
+        ("fn clash(){} fn clash(){} fn main(){}", "HUE-R003", None),
+        ("macro clash{()=>{1}} macro clash{()=>{2}} fn main(){}", "HUE-R003", None),
+        ("fn main(){use values::pair as scoped; use both::only_function as scoped;}", "HUE-R003", None),
+        ("fn main(){use both::double as alias; let alias=1; let x=#alias(1);}", "HUE-P001", None),
+        ("fn double(v:i32)->i32{v} macro double{($v:expr)=>{$v}} fn main(){let double=1; let x=#double(1);}", "HUE-X012", None),
+        ("use both::double as alias; fn main(){let alias=1; let x=#alias(1);}", "HUE-X012", None),
+        ("fn main(){let x=#std::gpu::kernel_bytes(1);}", "HUE-P001", Some("#std::gpu::kernel_bytes[1]")),
+    ] {
+        fixture.write("main.hue", invalid);
+        let warm=session.check(&fixture.0,Settings::default());
+        let cold=Session::one_shot().check(&fixture.0,Settings::default());
+        assert_eq!(warm.diagnostics,cold.diagnostics);
+        assert!(warm.diagnostics.iter().any(|d|d.code==code &&
+            hint.is_none_or(|h|d.help.iter().any(|text|text.contains(h)))),"{invalid}: {:#?}",warm.diagnostics);
+    }
+    fixture.write("main.hue",source);
+    assert!(session.check(&fixture.0,Settings::default()).diagnostics.is_empty());
 }
 
 const MUT_VEC_VIEW: &str = include_str!("fixtures/vec_mut_slice_view.hue");

@@ -1,0 +1,17 @@
+pub trait Tagged {pub fn tag(&self)->u32;}
+pub struct DefaultRecord {pub value:u32}
+pub trait Factory[Item:Copy=DefaultRecord] {pub fn make(&self)->Item;}
+pub trait Reader<Input>[Value:Copy=Input, Token:Tagged] {
+    pub fn read(&self,input:Input)->Value;
+    pub fn token(&self)->Token;
+}
+pub trait Pair[First:Copy=Second,Second:Copy=u16] {
+    pub fn first(&self)->First;
+    pub fn second(&self)->Second;
+}
+pub trait Optional[Item:Copy] {pub fn next(&self)->Option<Item>;}
+pub trait Auto[Item:Copy] {pub fn get(&self)->Item;}
+pub trait Partial[First,Second:Copy] {
+    pub fn first_part(&self)->First;
+    pub fn second_part(&self)->Second;
+}

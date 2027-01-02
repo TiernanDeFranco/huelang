@@ -55,7 +55,7 @@
       },
       {
         "id": "hueMacro",
-        "description": "A Hue macro name or hash-prefixed staged invocation."
+        "description": "A Hue macro name or square-bracket macro invocation."
       }
     ],
     "semanticTokenScopes": [

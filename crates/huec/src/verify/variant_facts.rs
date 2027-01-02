@@ -69,6 +69,15 @@ impl VariantFacts {
         left_mask & right_mask == 0
     }
 
+    /// The exact conservative possible discriminant set. Do not truncate a
+    /// wider interval: this helper is only valid for the bounded enum domain.
+    pub(super) fn possible(&self, number:&Number)->Option<u128>{
+        if number.min<0||number.max>=128||number.min>number.max{return None;}
+        let interval=interval_mask(number.min,number.max);
+        let mask=number.symbol.as_ref().and_then(|symbol|self.mask(symbol)).unwrap_or(interval)&interval;
+        (mask!=0).then_some(mask)
+    }
+
     pub(super) fn describe(&self, number: &Number) -> Option<String> {
         let mask = self.mask(number.symbol.as_ref()?)?;
         let tags: Vec<_> = (0..u128::BITS)
@@ -88,7 +97,7 @@ fn interval_mask(min: i128, max: i128) -> u128 {
     }
 }
 
-fn bounds(mask: u128) -> (i128, i128) {
+pub(super) fn bounds(mask: u128) -> (i128, i128) {
     debug_assert_ne!(mask, 0);
     (
         i128::from(mask.trailing_zeros()),
@@ -129,7 +138,7 @@ fn tag_test(state: &State, condition: &Expr) -> Option<TagTest> {
         .ok()
         .and_then(|tag| 1_u128.checked_shl(tag))
         .unwrap_or(0);
-    let domain = interval_mask(0, count as i128 - 1);
+    let domain = record.enum_subset().map_or_else(||interval_mask(0,count as i128-1),|set|set.mask);
     Some(TagTest {
         number: peek_number(state, tag)?,
         domain,
@@ -173,7 +182,7 @@ pub(super) fn assume(state: &mut State, condition: &Expr, truth: bool) -> Option
         .as_ref()
         .and_then(|symbol| state.variant_facts.mask(symbol))
         .unwrap_or(test.domain)
-        & interval_mask(number.min, number.max)
+        & test.domain & interval_mask(number.min, number.max)
         & if truth { test.yes } else { !test.yes };
     if mask == 0 {
         return Some(false);

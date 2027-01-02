@@ -14,6 +14,9 @@ pub(super) struct Key {
 #[derive(Debug)]
 pub(super) struct Implementation {
     pub key: Key,
+    // Full substituted arguments are retained for legacy output equality
+    // queries. The identity key contains caller inputs only.
+    pub full_arguments: Vec<String>,
     pub module: usize,
     pub span: Span,
     pub exported: bool,
@@ -55,14 +58,15 @@ impl Project {
             .ok_or_else(|| LookupError::from(format!("'{}' is not an accessible trait",path.join("::"))))?;
         let expected=self.traits[trait_id].declaration.generics.len();
         if expected!=args.len(){return Err(format!("trait '{}' needs {expected} concrete type arguments",path.join("::")).into());}
+        let input_arity=self.traits[trait_id].declaration.input_generics().len();
         let candidates=self.scoped.implementations.iter().enumerate()
             .filter(|(id,implementation)|implementation.key.trait_id==trait_id
                 && implementation.key.receiver==receiver
-                && implementation.key.arguments==args
+                && implementation.key.arguments==args[..input_arity]
                 && self.implementation_visible(from,*id,provider))
             .map(|(id,_)|id).collect::<Vec<_>>();
         if candidates.len()>1{return Err(self.ambiguous(&path.join("::"),candidates));}
-        Ok(!candidates.is_empty())
+        Ok(candidates.first().is_some_and(|&id|self.scoped.implementations[id].full_arguments==args))
     }
 
     pub(crate) fn has_scoped_impls(&self) -> bool {
@@ -128,25 +132,35 @@ impl Project {
         provider: Option<usize>,
     ) -> bool {
         let implementation = &self.scoped.implementations[id];
-        if implementation.exported
-            && !self.visible(from, implementation.module, implementation.visibility)
-        {
-            return false;
+        let selected=self.scoped.selections.get(&from)
+            .and_then(|keys|keys.get(&implementation.key)).map(|&selected|id==selected);
+        self.source_implementation_visible(from,implementation.module,implementation.visibility,provider,selected)
+    }
+
+    /// The same visibility authority is used by early source-pattern
+    /// specialization and by fully materialized scoped implementations.
+    pub(super) fn source_implementation_visible(&self,from:usize,module:usize,visibility:syntax::Visibility,provider:Option<usize>,selected:Option<bool>)->bool {
+        let exported=!visibility.is_private();
+        if exported&&!self.visible(from,module,visibility){return false;}
+        if let Some(provider)=provider{return module==provider;}
+        if let Some(selected)=selected{return selected;}
+        !exported||from==module||self.scoped.imports.contains(&(from,module))
+    }
+
+    pub(crate) fn choose_associated_bound_instance(&self,from:usize,candidates:impl Iterator<Item=usize>,rejected:&[usize],forwarding:Option<usize>)->Result<Option<usize>,LookupError> {
+        let candidates=candidates.collect::<Vec<_>>();
+        let mut available=candidates.iter().map(|&function|(self.functions[function].bound_instance.as_ref().expect("trait instance").implementation,Some(function)))
+            .chain(rejected.iter().copied().map(|id|(id,None)))
+            .filter(|&(id,_)|forwarding==Some(id)||self.implementation_visible(from,id,None)).collect::<Vec<_>>();
+        if let Some(forwarded)=forwarding {
+            if available.iter().any(|&(id,_)|id==forwarded){available.retain(|&(id,_)|id==forwarded);}
         }
-        if let Some(provider) = provider {
-            return implementation.module == provider;
+        if available.len()>1 {return Err(self.ambiguous("generic trait bound",available.into_iter().map(|(id,_)|id).collect()));}
+        match available.pop() {
+            None=>Ok(None),
+            Some((_,Some(function)))=>Ok(Some(function)),
+            Some((_,None))=>Err("selected implementation does not satisfy its associated output constraint".to_owned().into()),
         }
-        if let Some(&selected) = self
-            .scoped
-            .selections
-            .get(&from)
-            .and_then(|keys| keys.get(&implementation.key))
-        {
-            return id == selected;
-        }
-        !implementation.exported
-            || from == implementation.module
-            || self.scoped.imports.contains(&(from, implementation.module))
     }
 
     pub(crate) fn choose_bound_instance(
@@ -182,6 +196,14 @@ impl Project {
         } else {
             Err(self.ambiguous("generic trait bound", ambiguous))
         }
+    }
+
+    /// Select each side independently before testing associated output
+    /// equality. Invalid-output candidates remain in the ambiguity set.
+    pub(crate) fn choose_pair_side(&self,from:usize,candidates:&[(usize,bool)],name:&str)->Result<Option<(usize,bool)>,LookupError>{
+        let visible=candidates.iter().copied().filter(|(id,_)|self.implementation_visible(from,*id,None)).collect::<Vec<_>>();
+        if visible.len()>1{return Err(self.ambiguous(name,visible.iter().map(|(id,_)|*id).collect()));}
+        Ok(visible.first().copied())
     }
 
     pub(crate) fn choose_bound_pair(&self,from:usize,candidates:impl Iterator<Item=usize>)->Result<Option<usize>,LookupError> {
@@ -422,8 +444,9 @@ impl Loader<'_> {
                 )
             })?;
         let trait_entry = &project.traits[trait_id];
+        let input_arity=trait_entry.declaration.input_generics().len();
         let arguments = project
-            .trait_argument_keys(module, args, trait_entry.declaration.generics.len(), None)
+            .trait_argument_keys(module, args, input_arity, None)
             .ok_or("use impl needs the trait's concrete type arguments")?;
         let receiver = traits::concrete_type_key(target, &|path| project.record_key(module, path))
             .ok_or("use impl needs a supported concrete receiver type")?;
@@ -432,7 +455,7 @@ impl Loader<'_> {
             receiver,
             arguments,
         };
-        project.scoped.providers[&provider]
+        let selected=project.scoped.providers[&provider]
             .iter()
             .copied()
             .find(|&id| {
@@ -448,6 +471,12 @@ impl Loader<'_> {
                     "no implementation matches the selected trait arguments and receiver in '{}'",
                     project.qualified_module(provider)
                 )
-            })
+            })?;
+        let constraints=super::associated::bound_output_constraints(project,module,trait_id,trait_ty,"<no type parameter>")?;
+        let full=&project.scoped.implementations[selected].full_arguments;
+        if !constraints.iter().all(|(index,key)|full.get(input_arity+*index)==Some(key)){
+            return Err("selected implementation does not satisfy its associated output constraint".into());
+        }
+        Ok(selected)
     }
 }

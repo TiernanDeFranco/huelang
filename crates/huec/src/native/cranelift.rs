@@ -1819,6 +1819,15 @@ impl Body<'_, '_> {
         // Keep recursive scalar expressions and calls off the larger stack
         // frame used to construct aggregate and ownership values.
         match &expr.kind {
+            E::EnumRetype(inner) => {
+                let (Type::Record(a),Type::Record(b))=(&inner.ty,&expr.ty) else{return Err(unsupported(expr.span,"enum refinement layout"));};
+                if !a.same_enum_representation(b)
+                    ||if inner.ty.needs_drop(){!crate::verify::can_transfer_owner(&inner.ty)||!crate::verify::can_transfer_owner(&expr.ty)}
+                        else{!inner.ty.is_copy()||!expr.ty.is_copy()}{
+                    return Err(unsupported(expr.span,"enum refinement layout"));
+                }
+                self.value(inner)
+            }
             E::Field(base, field) if matches!(base.kind, E::Local(id) if matches!(self.storage[id], Storage::RecordWords {..})) => {
                 let E::Local(id) = base.kind else { unreachable!() };
                 let Storage::RecordWords {head,tail} = self.storage[id] else { unreachable!() };

@@ -277,6 +277,14 @@ pub(crate) fn lower_cached(
     }
     let mut errors = Vec::new();
     let records = record_types(project, &mut errors);
+    // Check Copy using actual typed, resolved layouts on every pass, not a
+    // source spelling or potentially stale cached function proof.
+    for (module,ty,name,span) in &project.associated_copy_checks {
+        let actual=resolved_type(ty,&mut errors,project,*module,&records,&[],&mut BTreeMap::new());
+        if actual!=Type::Error&&!actual.is_copy() {
+            errors.push(Diagnostic::error("HUE-T002",format!("{name} violates declared Copy bound"),*span));
+        }
+    }
     for (module, _, ty) in &project.type_aliases {
         resolved_type(
             ty,
@@ -300,14 +308,16 @@ pub(crate) fn lower_cached(
     {
         let f = &template.function;
         let mut dependencies = BTreeMap::new();
+        let mut abstract_params = f.generics.clone();
         for ty in f.params.iter().map(|param| &param.ty).chain(f.ret.as_ref()) {
+            let ty=project.abstract_bound_signature_type(template,ty.clone(),&mut abstract_params,&mut errors);
             resolved_type(
-                ty,
+                &ty,
                 &mut errors,
                 project,
                 template.module,
                 &records,
-                &f.generics,
+                &abstract_params,
                 &mut dependencies,
             );
         }
@@ -1134,6 +1144,10 @@ fn record_type(
         if ty == Type::Error {
             return Type::Error;
         }
+        if ty.contains_owning_enum_subset(){
+            errors.push(Diagnostic::error("HUE-T016","Owning enum subsets are currently direct by-value values, not record fields",field.span));
+            return Type::Error;
+        }
         let direct_prefix_child = matches!(&ty, Type::Record(record) if record.prefix.is_some());
         if ty.contains_inline_prefix() && !direct_prefix_child {
             errors.push(Diagnostic::error(
@@ -1333,7 +1347,8 @@ fn enum_copy_payload(ty: &Type) -> bool {
     match ty {
         Type::CFloat(_) | Type::TypeParam(_) => true,
         Type::Record(record) => {
-            record.prefix.is_none()
+            record.enum_subset().is_none()
+                && record.prefix.is_none()
                 && record
                     .fields
                     .iter()
@@ -1619,9 +1634,18 @@ fn bound_pair_target(project:&Project,signatures:&[Signature],caller:usize,templ
     if project.functions[caller].bound_instance.is_some() || !closed(first)||!closed(second){return Ok(None);}
     let (Some(a),Some(b))=(crate::traits::typed_type_key(first),crate::traits::typed_type_key(second)) else{return Ok(None);};
     let Some(slot)=template.pair_input else{return Ok(None);};
+    let from=project.functions[caller].module;
+    let left=project.choose_pair_side(from,template.pair_witnesses[0].get(&a).map(Vec::as_slice).unwrap_or(&[]),"first generic trait bound")?;
+    let right=project.choose_pair_side(from,template.pair_witnesses[1].get(&b).map(Vec::as_slice).unwrap_or(&[]),"second generic trait bound")?;
+    let (Some((left,left_valid)),Some((right,right_valid)))=(left,right)else{return Ok(None);};
+    if !left_valid{return Err("selected implementation for first generic trait bound does not satisfy its associated output constraint".to_owned().into());}
+    if !right_valid{return Err("selected implementation for second generic trait bound does not satisfy its associated output constraint".to_owned().into());}
     let Some(candidates)=template.pair_instances.get(&(a,b)) else{return Ok(None);};
-    project.choose_bound_pair(project.functions[caller].module,candidates.iter().copied().filter(|&id| {
-        let sig=&signatures[id];sig.type_params==0&&sig.params.len()==template.function.params.len()
+    project.choose_bound_pair(from,candidates.iter().copied().filter(|&id| {
+        let Some(primary)=project.functions[id].bound_instance.as_ref()else{return false;};
+        let Some(secondary)=primary.secondary.as_ref()else{return false;};
+        let sig=&signatures[id];primary.implementation==left&&secondary.implementation==right&&
+            sig.type_params==0&&sig.params.len()==template.function.params.len()
             && &sig.params[0].ty==first && &sig.params[slot].ty==second && sig.params.iter().all(|p|closed(&p.ty))
     }))
 }
@@ -1646,18 +1670,11 @@ fn bound_call_target(
     } else {
         element.unwrap_or(receiver)
     };
-    let Some(instances) = named_receiver_key(witness)
-        .and_then(|key| template.instances.get(key.as_ref()))
-    else {
-        return Ok(None);
-    };
+    let Some(witness_key)=named_receiver_key(witness) else{return Ok(None);};
+    let instances=template.instances.get(witness_key.as_ref()).map(Vec::as_slice).unwrap_or(&[]);
+    let rejected=template.rejected_associated_witnesses.get(witness_key.as_ref()).map(Vec::as_slice).unwrap_or(&[]);
     let caller = &project.functions[caller];
-    project.choose_bound_instance(
-        caller.module,
-        instances
-            .iter()
-            .copied()
-            .filter(|&id| {
+    let candidates=instances.iter().copied().filter(|&id| {
                 let parameter = &signatures[id].params[0].ty;
                 if record_argument.is_some() {
                     // Compare the full nominal receiver and all remaining Copy
@@ -1669,13 +1686,10 @@ fn bound_call_target(
                         Type::Ptr { mutable: false, inner }
                         if matches!(inner.as_ref(), Type::Slice(item) if element == Some(item.as_ref())))
                 }
-            }),
-        caller
-            .bound_instance
-            .as_ref()
-            .filter(|instance|instance.secondary.is_none())
-            .map(|instance| instance.implementation),
-    )
+            });
+    let forwarding=caller.bound_instance.as_ref().filter(|instance|instance.secondary.is_none()).map(|instance|instance.implementation);
+    if rejected.is_empty(){project.choose_bound_instance(caller.module,candidates,forwarding)}
+    else{project.choose_associated_bound_instance(caller.module,candidates,rejected,forwarding)}
 }
 
 fn bound_view_element(ty: &Type) -> Option<&Type> {
@@ -1711,7 +1725,7 @@ fn shared_payload(ty: &Type) -> bool {
         | Type::Owner(inner)
         | Type::Option(inner) => shared_payload(inner),
         Type::Record(record) => {
-            record.prefix.is_none() && record.fields.iter().all(|field| shared_payload(&field.ty))
+            (record.enum_subset().is_none()||!ty.needs_drop()) && record.prefix.is_none() && record.fields.iter().all(|field| shared_payload(&field.ty))
         }
         _ => false,
     }
@@ -1801,6 +1815,10 @@ fn check_ffi_definition(
     errors: &mut Vec<Diagnostic>,
 ) {
     let interface = function.ffi.as_ref().expect("typed FFI definition");
+    if signature.ret.contains_enum_subset()||signature.params.iter().any(|p|p.ty.contains_enum_subset()){
+        errors.push(Diagnostic::error("HUE-F002","Enum subset values cannot cross a native FFI boundary",function.header));
+        return;
+    }
     if !function.generics.is_empty() || function.trait_bound.is_some() {
         errors.push(Diagnostic::error(
             "HUE-F019",
@@ -1868,6 +1886,9 @@ fn check_foreign_declaration(
     abi: CAbi,
     errors: &mut Vec<Diagnostic>,
 ) -> ForeignSignature {
+    if signature.ret.contains_enum_subset()||signature.params.iter().any(|p|p.ty.contains_enum_subset()){
+        errors.push(Diagnostic::error("HUE-F002","Enum subset values cannot cross a native FFI boundary",function.header));
+    }
     if declaration.contract {
         if !function.generics.is_empty() || declaration.trust.is_some() {
             errors.push(Diagnostic::error(
@@ -2385,6 +2406,68 @@ fn type_in_context(
             adts::tuple_type(fields, ty.span, errors)
         }
         A::Error => Type::Error,
+        A::EnumSubset(base,members) => {
+            let parent=type_of(base,errors,false,abi,lookup);
+            let Type::Record(record)=&parent else{
+                if parent!=Type::Error {errors.push(Diagnostic::error("HUE-T016","Enum subset requires a named parent enum",ty.span));}
+                return Type::Error;
+            };
+            let (path,args)=match &base.kind{
+                A::Named(path)=>(path,Vec::new()),
+                A::Generic(path,args)=>(path,args.clone()),
+                _=>{errors.push(Diagnostic::error("HUE-T016","Enum subset requires the declared parent enum name",ty.span));return Type::Error;}
+            };
+            let Some(payloads)=record.enum_payloads.as_ref().filter(|_|record.enum_subset().is_none()) else{
+                errors.push(Diagnostic::error("HUE-T016","Enum subset requires the original parent enum",ty.span));return Type::Error;
+            };
+            if members.is_empty()||payloads.len()>128{
+                errors.push(Diagnostic::error("HUE-T016","Enum subsets currently require a nonempty selection in an enum of at most 128 variants",ty.span));return Type::Error;
+            }
+            let mut variants=BTreeMap::new();
+            for member in members{
+                let mut variant_path=path.clone();variant_path.push(member.clone());
+                let variant=type_of(&ast::Type{kind:if args.is_empty(){A::Named(variant_path)}else{A::Generic(variant_path,args.clone())},span:ty.span},errors,false,abi,lookup);
+                let Type::Record(v)=&variant else{return Type::Error};
+                let Some((name,tag))=v.enum_variant.as_ref() else{
+                    errors.push(Diagnostic::error("HUE-T016","Enum subset member is not a visible variant",ty.span));return Type::Error;
+                };
+                if name!=&record.name||v.module!=record.module||v.type_args!=record.type_args||*tag>=payloads.len(){
+                    errors.push(Diagnostic::error("HUE-T016","Enum subset member must belong to the same parent and type arguments",ty.span));return Type::Error;
+                }
+                let name=v.name.rsplit("::").next().unwrap_or(member).to_owned();
+                if variants.insert(*tag,(name,variant)).is_some(){
+                    errors.push(Diagnostic::error("HUE-T016","Enum subset cannot list a variant twice",ty.span));return Type::Error;
+                }
+            }
+            if variants.len()==1{return variants.into_values().next().unwrap().1;}
+            if variants.len()==payloads.len(){return parent;}
+            if !(parent.is_copy()&&enum_copy_payload(&parent))
+                && !(parent.needs_drop()&&crate::verify::can_transfer_owner(&parent)){
+                errors.push(Diagnostic::error("HUE-T016","Proper enum subsets require a self-contained Copy parent or an owning parent with existing verified by-value transfer support (all variants data-bearing)",ty.span));return Type::Error;
+            }
+            let mask=variants.keys().fold(0u128,|mask,&tag|mask|(1u128<<tag));
+            let names=variants.into_values().map(|(name,_)|name).collect();
+            Type::Record(Arc::new(record.with_enum_subset(ir::EnumSubset{mask,names})))
+        }
+        A::Projection(base,member) => {
+            // Trait-free modules do not run associated specialization. Only
+            // an actually resolved nominal parent enum can interpret the
+            // remaining single-member projection as an exact variant.
+            let mut probe=Vec::new();
+            if matches!(&base.kind,A::Named(..)|A::Generic(..))
+                && matches!(type_of(base,&mut probe,false,abi,lookup),Type::Record(r) if r.enum_payloads.is_some()&&r.enum_subset().is_none())
+                && probe.is_empty(){
+                return type_of(&ast::Type{kind:A::EnumSubset(base.clone(),vec![member.clone()]),span:ty.span},errors,behind_pointer,abi,lookup);
+            }
+            errors.push(Diagnostic::error("HUE-R009",
+                "An associated output requires a resolved trait witness; import the trait or constrain the receiver",ty.span));
+            Type::Error
+        },
+        A::AssociatedRef { .. } => {
+            errors.push(Diagnostic::error("HUE-R009",
+                "An associated output requires a resolved trait witness; import the trait or constrain the receiver",ty.span));
+            Type::Error
+        },
         A::COpaque {
             tag,
             header,
@@ -2748,6 +2831,10 @@ fn type_in_context(
                 ret: Box::new(type_of(ret, errors, false, abi, lookup)),
                 allocation: *allocation,
             };
+            if function.contains_owning_enum_subset(){
+                errors.push(Diagnostic::error("HUE-T016","Owning enum subsets require direct verified calls",ty.span));
+                return Type::Error;
+            }
             if existential::unsupported_position(
                 &function,
                 "in a function value type",
@@ -2770,6 +2857,10 @@ fn type_in_context(
         }
         A::InlineArray(inner, n) => {
             let item = type_of(inner, errors, false, abi, lookup);
+            if item.contains_owning_enum_subset(){
+                errors.push(Diagnostic::error("HUE-T016","Owning enum subsets are currently direct by-value values, not array elements",ty.span));
+                return Type::Error;
+            }
             if !matches!(item, Type::TraitRef(_) | Type::TraitInline(_))
                 && existential::unsupported_position(
                     &item,
@@ -2801,6 +2892,10 @@ fn type_in_context(
                     CScalar::Str,
                 )));
             let owner = type_of(inner, errors, allow_unsized, abi, lookup);
+            if owner.contains_owning_enum_subset(){
+                errors.push(Diagnostic::error("HUE-T016","Owning enum subsets cannot be boxed",ty.span));
+                return Type::Error;
+            }
             if existential::unsupported_position(
                 &owner,
                 "inside a heap allocation",
@@ -2813,6 +2908,10 @@ fn type_in_context(
         }
         A::HeapArray(inner) => {
             let item = type_of(inner, errors, false, abi, lookup);
+            if item.contains_owning_enum_subset(){
+                errors.push(Diagnostic::error("HUE-T016","Owning enum subsets are currently direct by-value values, not array elements",ty.span));
+                return Type::Error;
+            }
             if !matches!(
                 item,
                 Type::TraitRef(_) | Type::TraitOwner(_) | Type::TraitInline(_)
@@ -2854,6 +2953,9 @@ fn type_in_context(
         }
         A::RawPointer { mutable, inner } => {
             let pointee = type_of(inner, errors, true, abi, lookup);
+            if pointee.contains_enum_subset(){
+                errors.push(Diagnostic::error("HUE-T016","Enum subset storage is currently by-value only; do not expose it through a raw pointer",ty.span));return Type::Error;
+            }
             if existential::unsupported_position(
                 &pointee,
                 "through a raw pointer",
@@ -2881,6 +2983,9 @@ fn type_in_context(
         A::Pointer { mutable, inner } => {
             let direct_reference = !mutable && matches!(&inner.kind, A::Named(_));
             let inner = type_in_context(inner, errors, true, direct_reference, abi, lookup);
+            if inner.contains_enum_subset(){
+                errors.push(Diagnostic::error("HUE-T016","Enum subset storage is currently by-value only; copy the subset rather than taking a reference",ty.span));return Type::Error;
+            }
             if direct_reference && matches!(inner, Type::TraitRef(_)) {
                 return inner;
             }
@@ -5154,6 +5259,28 @@ impl<'a> Lower<'a> {
             E::Bool(b) => ex(K::Bool(*b), Type::Bool, e.span),
             E::Char(c) => ex(K::Char(*c), Type::Char, e.span),
             E::AssetBytes { bytes, text } => ex(K::AssetBytes(bytes.clone()), if *text { Type::String } else { byte_view() }, e.span),
+            E::GpuKernelArtifact {path,width}=>{
+                if self.proof_depth!=0||self.staged_block||self.proof_module.is_some()
+                    ||self.signatures[self.id].type_params!=0||self.project.functions[self.id].bound_instance.is_some(){
+                    self.error("HUE-R014","GPU preparation needs an ordinary runtime body",e.span);return error_expr(e.span);
+                }
+                if self.path_local(path).is_some(){
+                    self.error("HUE-R014","A local value shadows the GPU kernel function",e.span);return error_expr(e.span);
+                }
+                if self.project.target!=crate::resolve::TargetKind::Hosted ||
+                    !matches!((self.project.source_os,&self.project.shader_backend),
+                        (crate::target::SourceOs::Macos,crate::shader::ShaderBackend::Metal) |
+                        (crate::target::SourceOs::Windows|crate::target::SourceOs::Linux,crate::shader::ShaderBackend::Vulkan)){
+                    self.error("HUE-R014","Typed Hue GPU kernels currently support hosted Metal and Vulkan, not this target/backend",e.span);return error_expr(e.span);
+                }
+                let function=match self.project.lookup_gpu_function(self.project.functions[self.id].module,path){
+                    Ok(id)=>id,Err(err)=>{self.error("HUE-R014",err,e.span);return error_expr(e.span);}
+                };
+                // Worklist IDs are check-local; never retain a partially staged body.
+                self.used_staged_specialization=true;
+                self.callees.insert(path.clone(),function);
+                ex(K::GpuKernelArtifact(ir::GpuKernelRequest{function,width:*width}),byte_view(),e.span)
+            },
             E::Text(text) => {
                 let ty = match hint {
                     Some(
@@ -5331,6 +5458,10 @@ impl<'a> Lower<'a> {
                         self.error("HUE-T003", "an empty array needs an element type", e.span);
                         Type::Error
                     });
+                if item.contains_owning_enum_subset(){
+                    self.error("HUE-T016","Owning enum subsets are currently direct by-value values, not array elements",e.span);
+                    return error_expr(e.span);
+                }
                 let trait_element = match e.kind {
                     E::HeapArray(_) => matches!(
                         item,
@@ -5621,7 +5752,7 @@ impl<'a> Lower<'a> {
                 return error_expr(span);
             };
             let local = &self.locals[id];
-            if !ffi::c_argument(&local.ty) {
+            if local.ty.contains_enum_subset()||!ffi::c_argument(&local.ty) {
                 self.error(
                     "HUE-F002",
                     format!("C capture '{name}' needs a C-compatible Copy value or typed pointer"),
@@ -5648,7 +5779,7 @@ impl<'a> Lower<'a> {
                 &mut self.type_refs,
             )
         });
-        if ret != Type::Unit && (!ffi::c_copy_value(&ret) || matches!(ret, Type::Inline(..))) {
+        if ret.contains_enum_subset()||ret != Type::Unit && (!ffi::c_copy_value(&ret) || matches!(ret, Type::Inline(..))) {
             self.error(
                 "HUE-F002",
                 "Trusted FFI returns a scalar or C-layout record by value",
@@ -5860,6 +5991,10 @@ impl<'a> Lower<'a> {
 
     fn function_ref(&mut self, id: usize, span: Span) -> Expr {
         let signature = &self.signatures[id];
+        if signature.ret.contains_owning_enum_subset()||signature.params.iter().any(|p|p.ty.contains_owning_enum_subset()){
+            self.error("HUE-T016","Functions transferring owning enum subsets require a direct verified call",span);
+            return error_expr(span);
+        }
         if signature
             .params
             .iter()
@@ -6372,6 +6507,7 @@ impl<'a> Lower<'a> {
             E::Char(_) => Some(Type::Char),
             E::Text(_) => Some(Type::String),
             E::AssetBytes { text, .. } => Some(if *text { Type::String } else { byte_view() }),
+            E::GpuKernelArtifact { .. } => Some(byte_view()),
             E::Unary(UnOp::Neg, value) => self.hint(value),
             E::Unary(UnOp::Deref, value) => match self.hint(value)? {
                 Type::Ptr { inner, .. } | Type::RawPtr { inner, .. } | Type::Owner(inner) => {
@@ -6446,6 +6582,10 @@ impl<'a> Lower<'a> {
                         "a proof binding has no addressable program storage",
                         span,
                     );
+                    return error_expr(span);
+                }
+                if place.ty.contains_enum_subset(){
+                    self.error("HUE-T016","Enum subset storage is currently by-value only; copy the subset rather than taking a reference",span);
                     return error_expr(span);
                 }
                 let pointee = match &place.ty {
@@ -8524,6 +8664,11 @@ impl<'a> Lower<'a> {
             // This is a rejected provisional lowering, not executable code.
             // The final replay rechecks all arguments in normal authored order.
             let first=self.expression(&args[0],None);let second=self.expression(&args[slot],None);
+            // No output-valid executable pair may exist, but the rejected
+            // witnesses still provide the exact ambiguity/constraint error.
+            if let Err(error)=bound_pair_target(self.project,self.signatures,self.id,template,&first.ty,&second.ty){
+                self.errors.push(self.project.trait_error(error,span));return error_expr(span);
+            }
             self.project.request_bound_pair(self.id,template,&first.ty,&second.ty);
             self.error("HUE-T015","no matching pair of visible trait implementations",span);return error_expr(span);
         };
@@ -8561,6 +8706,29 @@ impl<'a> Lower<'a> {
                 span,
             );
             return error_expr(span);
+        }
+        // Unlike the older raw HueSL adapter, this entry consumes a
+        // compiler-authenticated typed artifact with a scalar layout tag.
+        // It is not an API for re-labelling an arbitrary user byte slice.
+        let entry=&self.project.functions[id];
+        if entry.function.name=="prepare_bytes"&&self.project.is_std_module(entry.module)
+            &&matches!(self.project.qualified_module(entry.module).as_str(),"std::gpu::metal"|"std::gpu::vulkan"|"std::gpu::resident")
+            &&(first.is_some()||!args.first().is_some_and(|arg|matches!(arg.kind,E::GpuKernelArtifact{..}))) {
+            self.error("HUE-R014","Typed GPU artifact preparation is only available through #gpu::prepare_fn or #gpu::resident::prepare_fn",span);
+            return error_expr(span);
+        }
+        // The resident provider owns genuinely four-byte typed storage.
+        // Do not admit the private expanded synchronous-map transport there.
+        if entry.function.name=="prepare_bytes"&&self.project.is_std_module(entry.module)
+            &&self.project.qualified_module(entry.module)=="std::gpu::resident" {
+            if let Some(ast::Expr{kind:E::GpuKernelArtifact{path,..},..})=args.first(){
+                if let Ok(kernel)=self.project.lookup_gpu_function(self.project.functions[self.id].module,path){
+                    if matches!(self.signatures[kernel].ret,Type::Int(ir::Int{bits:16,..})){
+                        self.error("HUE-R014","Native 16-bit GPU maps do not yet support resident buffers",span);
+                        return error_expr(span);
+                    }
+                }
+            }
         }
         let signature = &self.signatures[id];
         let offset = usize::from(first.is_some());

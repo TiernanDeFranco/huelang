@@ -1,0 +1,4 @@
+pub fn mix(value:u32,index:u32)->u32 {
+    let tripled=value.wrapping_mul(3);
+    tripled.bit_xor(index)
+}

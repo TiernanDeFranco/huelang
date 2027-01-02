@@ -1,0 +1,35 @@
+use bridge::{Iter, Pair};
+
+struct Counter { value:u32 }
+struct Wide { value:u16 }
+struct Boxed<T> { value:T, other:u8 }
+
+impl Iter[u32] for Counter {
+    fn next(&self)->u32 { self.value }
+}
+impl Iter[Item=u16] for Wide {
+    fn next(&self)->u16 { self.value }
+}
+impl<T> Pair[Second=u8, First=T] for Boxed<T> {
+    fn first(&self)->T { self.value }
+    fn second(&self)->u8 { self.other }
+}
+
+fn unconstrained<I:Iter>(value:&I)->I[Item] { value.next() }
+fn exact<I:Iter[Item=u32]>(value:&I)->I[Item] { value.next() }
+fn positional<I:Iter[u32]>(value:&I)->I[Item] { value.next() }
+fn second_only<I:Pair[Second=u8]>(value:&I)->I[First] { value.first() }
+fn take_slice(values:&[u32])->u32 req:[values.len()>1] { values[1] }
+
+fn main()->i32 {
+    let counter=Counter{value:37};
+    let wide=Wide{value:11};
+    let a:Counter[Item]=unconstrained(&counter);
+    let b:Wide[Item]=unconstrained(&wide);
+    let c=exact(&counter);
+    let d=positional(&counter);
+    let boxed:Boxed<u16>=Boxed{value:52,other:7};
+    let e:Boxed<u16>[First]=second_only(&boxed);
+    let arr:[Counter[Item];2]=[a,c];
+    if a==37 && b==11 && c==37 && d==37 && e==52 && take_slice(&arr)==37 {0}else{1}
+}

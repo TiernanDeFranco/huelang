@@ -30,7 +30,9 @@ impl Entry {
             return None;
         }
         let mut hash = blake3::Hasher::new();
-        hash.update(b"hue-syntax-v1");
+        // Enum subset syntax adds an AST node alongside the existing trait projection.
+        // Keep the storage bucket format for inventory/pruning; old AST keys cannot hit.
+        hash.update(b"hue-syntax-v11");
         hash.update(env!("HUE_PROOF_BUILD").as_bytes());
         // Spans carry a source index. Paths themselves are rebound by
         // the resolver and must never be recovered from the old project.

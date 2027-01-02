@@ -1,0 +1,32 @@
+use protocol::{Convert,Join,Plain,Tagged,TaggedInput,Factory};
+struct Counter {value:u32}
+struct Token {value:u32}
+struct DefaultRecord {other:u8}
+impl Convert for Counter {fn convert(&self,input:u32)->u32 {input}}
+impl Convert<Input=u16>[Out=u16] for Counter {fn convert(&self,input:u16)->u16 {input}}
+impl Join for Counter {fn join(&self,left:u32,right:u32)->u32 {right}}
+impl Join<Right=u16,Left=u8> for Counter {fn join(&self,left:u8,right:u16)->u16 {right}}
+impl Plain for Counter {fn plain(&self,input:u32)->u32 {input}}
+impl Tagged for Token {fn tag(&self)->u32 {self.value}}
+impl TaggedInput<Input=Token> for Counter {fn tagged(&self,input:Token)->u32 {input.value}}
+impl Factory for Counter {
+    fn create(&self,input:protocol::DefaultRecord)->protocol::DefaultRecord {input}
+}
+fn convert_default<C:Convert>(counter:&C)->C[Out] {counter.convert(11)}
+fn convert_named<C:Convert<Input=u16>>(counter:&C)->C[Out] {counter.convert(19)}
+fn join_default<J:Join>(value:&J)->J[Out] {value.join(1,23)}
+fn join_named<J:Join<Right=u16,Left=u8>>(value:&J)->J[Out] {value.join(1,29)}
+fn plain<P:Plain>(value:&P)->u32 {value.plain(31)}
+fn tagged<T:TaggedInput<Input=Token>>(value:&T)->u32 {value.tagged(Token{value:37})}
+fn factory<F:Factory>(value:&F)->F[Out] {value.create(protocol::DefaultRecord{value:41})}
+fn main()->i32 {
+    let c=Counter{value:0};
+    let a=convert_default(&c);
+    let b=convert_named(&c);
+    let d=join_default(&c);
+    let e=join_named(&c);
+    let p=plain(&c);
+    let t=tagged(&c);
+    let f=factory(&c);
+    if a==11 && b==19 && d==23 && e==29 && p==31 && t==37 && f.value==41 {0}else{1}
+}

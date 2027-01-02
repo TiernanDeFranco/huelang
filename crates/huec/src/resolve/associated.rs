@@ -5,16 +5,258 @@ use super::{Binding, Loader, Project, RecordEntry, Symbol, Target};
 use crate::{
     diag::{Diagnostic, Related, Span},
     syntax::{
-        AssociatedValue, ExprKind as E, ImplDecl, StructDecl, Type, TypeKind as T, Visibility,
+        AssociatedDef, AssociatedValue, ExprKind as E, ImplDecl, StructDecl, Type, TypeKind as T, Visibility,
     },
     traits::{self, Node},
 };
 use std::{collections::{BTreeMap, BTreeSet},path::PathBuf};
 
 type Impl = (usize, Span, Visibility, ImplDecl);
-type Key = (usize, String);
+// Caller input identities precede the receiver; outputs never select a witness.
+type Application = (usize, Vec<String>, String);
+type Origin = (usize, usize, usize, usize);
+type Key = (Application, Origin);
+fn origin(item:&Impl)->Origin {(item.0,item.1.file,item.1.start,item.1.end)}
+fn has_impl_default(item:&ImplDecl,name:&str)->bool{
+    item.generic_parameters.iter().any(|parameter|parameter.name==name&&parameter.default.is_some())
+}
+fn complete_or_defaulted(item:&ImplDecl,params:&[String],bindings:&Bindings)->bool {
+    params.iter().all(|name|bindings.contains_key(name)||has_impl_default(item,name))
+}
 type Bindings = BTreeMap<String, Type>;
 type LocalTypes = BTreeMap<String, Option<Type>>;
+type DeclaredBounds=BTreeMap<String,Vec<Type>>;
+
+fn parameter_bounds<'a>(parameters:impl Iterator<Item=&'a crate::syntax::TraitParameter>,predicates:&[crate::syntax::WherePredicate])->DeclaredBounds {
+    let mut bounds=DeclaredBounds::new();
+    for param in parameters{
+        if let Some(bound)=&param.bound{bounds.entry(param.name.clone()).or_default().push(bound.clone());}
+    }
+    for predicate in predicates{
+        if let T::Named(path)=&predicate.subject.kind && let [name]=path.as_slice(){
+            bounds.entry(name.clone()).or_default().push(predicate.bound.clone());
+        }
+    }
+    bounds
+}
+
+#[derive(Debug,Clone)]
+struct BoundOrigin {module:usize,application:Application,conditional:bool}
+
+#[derive(Debug)]
+pub(super) struct OutputTraitCheck {
+    module:usize, trait_id:usize, receiver:String, inputs:Vec<String>,
+    constraints:Vec<(usize,String)>, name:String, span:Span,
+    origin:Option<BoundOrigin>,
+}
+
+fn bound_origin(project:&Project,module:usize,trait_id:usize,receiver:&Type,inputs:&[Type],conditional:bool)->Option<BoundOrigin>{
+    let application=Specializations::application_key(project,module,trait_id,receiver,inputs)?;
+    Some(BoundOrigin{module,application,conditional})
+}
+
+/// All actual trait-check edges retain their originating concrete witness.
+/// An unconditional declaration may have recursive associated obligations,
+/// but a conditional impl must never establish itself through a dependency
+/// cycle. Use iterative SCCs, avoiding recursion or a per-edge graph search.
+fn reject_conditional_cycles(project:&Project,edges:&[(usize,usize,bool)],diagnostics:&mut Vec<Diagnostic>){
+    if !edges.iter().any(|edge|edge.2){return;}
+    let n=project.scoped.implementations.len();
+    let mut forward=vec![Vec::new();n];let mut reverse=vec![Vec::new();n];
+    for &(from,to,_) in edges{forward[from].push(to);reverse[to].push(from);}
+    let mut visited=vec![false;n];let mut order=Vec::with_capacity(n);
+    for root in 0..n {
+        if visited[root]{continue;}
+        visited[root]=true;let mut stack=vec![(root,0usize)];
+        while let Some((node,next))=stack.last_mut(){
+            if let Some(&child)=forward[*node].get(*next){
+                *next+=1;if !visited[child]{visited[child]=true;stack.push((child,0));}
+            }else{let (node,_)=stack.pop().unwrap();order.push(node);}
+        }
+    }
+    let mut component=vec![usize::MAX;n];let mut count=0;
+    for root in order.into_iter().rev(){
+        if component[root]!=usize::MAX{continue;}
+        component[root]=count;let mut stack=vec![root];
+        while let Some(node)=stack.pop(){
+            for &parent in &reverse[node]{if component[parent]==usize::MAX{component[parent]=count;stack.push(parent);}}
+        }
+        count+=1;
+    }
+    let mut reported=BTreeSet::new();
+    for &(from,to,conditional) in edges {
+        if !conditional||component[from]!=component[to]||!reported.insert(component[from]){continue;}
+        let mut diagnostic=Diagnostic::error("HUE-R009","cyclic implementation where or parameter trait constraints cannot establish their own witness",project.scoped.implementations[from].span);
+        for (id,item) in project.scoped.implementations.iter().enumerate(){
+            if component[id]==component[from]&&id!=from{
+                diagnostic.related.push(Related{span:item.span,message:format!("dependent implementation of {} for {}",project.qualified_trait(item.key.trait_id),item.key.receiver)});
+            }
+        }
+        diagnostics.push(diagnostic);
+    }
+}
+
+fn copy_bound(ty:&Type)->bool {matches!(&ty.kind,T::Named(path) if path.as_slice()==["Copy"])}
+
+fn named_enum(project:&Project,module:usize,ty:&Type)->bool {
+    let path=match &ty.kind{T::Named(path)|T::Generic(path,_)=>Some(path),_=>None};
+    path.and_then(|path|project.lookup_record(module,path).ok()).is_some_and(|id|project.enums.contains_key(&id))
+}
+
+/// All concrete witnesses are validated, including unused declarations.
+/// Output constraints never choose an implementation.
+pub(super) fn verify_output_trait_checks(project:&Project,diagnostics:&mut Vec<Diagnostic>) {
+    let mut edges=Vec::new();
+    for check in &project.associated_trait_checks {
+        let candidates=project.scoped.implementations.iter().enumerate().filter(|(id,item)|
+            item.key.trait_id==check.trait_id && item.key.receiver==check.receiver &&
+            item.key.arguments==check.inputs && project.implementation_visible(check.module,*id,None)).collect::<Vec<_>>();
+        if candidates.len()>1 {
+            diagnostics.push(project.trait_error(project.ambiguous(&format!("{} bound",check.name),candidates.iter().map(|(id,_)|*id).collect()),check.span));
+            continue;
+        }
+        if !candidates.first().is_some_and(|(_,item)|check.constraints.iter().all(|(index,key)|item.full_arguments.get(check.inputs.len()+*index)==Some(key))) {
+            diagnostics.push(Diagnostic::error("HUE-R009",format!("{} ({}) violates declared bound {}",check.name,check.receiver,project.qualified_trait(check.trait_id)),check.span));
+            continue;
+        }
+        if let Some(origin)=&check.origin {
+            let (trait_id,inputs,receiver)=&origin.application;
+            let from=project.scoped.implementations.iter().position(|item|item.module==origin.module&&item.key.trait_id==*trait_id&&item.key.arguments==*inputs&&item.key.receiver==*receiver);
+            if let Some(from)=from {
+                edges.push((from,candidates[0].0,origin.conditional));
+            }else if origin.conditional {
+                diagnostics.push(Diagnostic::error("HUE-R009","implementation constraint has no materialized originating witness",check.span));
+            }
+        }
+    }
+    reject_conditional_cycles(project,&edges,diagnostics);
+}
+
+/// Validate the declaration's type namespace before rebinding. A missing
+/// type must never become a different same-named caller/implementor type.
+fn validate_declared_parameter_type(project:&Project,module:usize,ty:&Type,allowed:&BTreeSet<String>,
+    subject:&str,diagnostics:&mut Vec<Diagnostic>) {
+    let mut ty=ty.clone();
+    traits::visit_type(&mut ty,&mut |node|if let Node::Ty(t)=node{
+        if let T::Projection(base,member)=&t.kind {
+            let parameter=matches!(&base.kind,T::Named(path) if matches!(path.as_slice(),[name] if allowed.contains(name)));
+            let visible=project.modules[module].names.keys().any(|name|
+                matches!(project.lookup(module,&[name.clone()]),Ok((Target::Trait(id),_)) if associated_index(project,id,member).is_some()));
+            if !parameter&&!visible&&!named_enum(project,module,base) {
+                diagnostics.push(Diagnostic::error("HUE-R009",format!("{subject} projection '{member}' has no in-scope trait in its declaration scope"),t.span));
+            }
+        }
+        let path=match &t.kind {
+            T::Named(path)|T::Generic(path,_)=>path.clone(),
+            T::CapacityGeneric(path,_,n)=>{let mut path=path.clone();path.push(crate::syntax::value_member(&[*n]));path},
+            T::CapacityExpression(path,..)=>path.clone(),
+            _=>return,
+        };
+        let lexical=matches!(&t.kind,T::Named(path) if matches!(path.as_slice(),[name] if allowed.contains(name)||traits::is_named_concrete(name)));
+        let resolved=project.record_key(module,&path).is_some()||project.lookup_alias(module,&path).is_some();
+        if !lexical&&!resolved {
+            diagnostics.push(Diagnostic::error("HUE-R009",format!("{subject} contains unknown type '{}' in its declaration scope",path.join("::")),t.span));
+        }
+    });
+}
+
+fn validate_output_declarations(loader:&mut Loader<'_>) {
+    for trait_entry in &loader.project.traits {
+        if trait_entry.declaration.where_predicates.is_empty()&&trait_entry.declaration.input_parameters.iter().chain(&trait_entry.declaration.associated_parameters).all(|param|param.bound.is_none()&&param.default.is_none()){continue;}
+        let inputs=trait_entry.declaration.input_generics().iter().cloned().collect::<BTreeSet<_>>();
+        let mut all=inputs.clone();
+        all.extend(trait_entry.declaration.associated_names().cloned());all.insert("Self".into());
+        for (spec,subject) in trait_entry.declaration.input_parameters.iter().map(|spec|(spec,"caller input"))
+            .chain(trait_entry.declaration.associated_parameters.iter().map(|spec|(spec,"associated output"))) {
+            if let Some(default)=&spec.default {
+                let allowed=if subject=="caller input"{&inputs}else{&all};
+                // Caller input defaults cannot depend on an implementor's
+                // output selection, even when explicitly overridden.
+                let mut default_check=default.clone();
+                traits::visit_type(&mut default_check,&mut |node|if let Node::Ty(t)=node {
+                    if subject=="caller input"&&matches!(&t.kind,T::Named(path) if path.len()==1&&all.contains(&path[0])&&!inputs.contains(&path[0])){
+                        loader.diagnostics.push(Diagnostic::error("HUE-R009","caller input default cannot depend on Self or an associated output",t.span));
+                    }
+                    if subject=="caller input"&&matches!(&t.kind,T::Projection(..)){
+                        loader.diagnostics.push(Diagnostic::error("HUE-R009","caller input default cannot yet project an associated output before witness discovery; specify the caller input explicitly",t.span));
+                    }
+                });
+                validate_declared_parameter_type(&loader.project,trait_entry.module,default,allowed,&format!("{subject} '{}' default",spec.name),&mut loader.diagnostics);
+            }
+            if let Some(bound)=&spec.bound {
+                validate_declared_bound(&loader.project,trait_entry.module,bound,&all,&format!("{subject} '{}'",spec.name),&mut loader.diagnostics);
+            }
+        }
+        for predicate in &trait_entry.declaration.where_predicates {
+            validate_declared_parameter_type(&loader.project,trait_entry.module,&predicate.subject,&all,"trait where subject",&mut loader.diagnostics);
+            validate_declared_bound(&loader.project,trait_entry.module,&predicate.bound,&all,"trait where predicate",&mut loader.diagnostics);
+        }
+    }
+}
+
+fn validate_declared_bound(project:&Project,module:usize,bound:&Type,allowed:&BTreeSet<String>,subject:&str,diagnostics:&mut Vec<Diagnostic>){
+    if copy_bound(bound){return;}
+    let Some((path,args))=traits::trait_reference(bound) else {
+        diagnostics.push(Diagnostic::error("HUE-R009",format!("{subject} bound must name Copy or a visible trait"),bound.span));return;
+    };
+    let Ok((Target::Trait(id),_))=project.lookup(module,path) else {
+        diagnostics.push(Diagnostic::error("HUE-R009",format!("{subject} bound is not a visible trait"),bound.span));return;
+    };
+    let expected=project.traits[id].declaration.input_generics().len();
+    for ty in args {
+        validate_declared_parameter_type(project,module,ty,allowed,&format!("{subject} bound"),diagnostics);
+    }
+    if let T::AssociatedRef{outputs,..}=&bound.kind {
+        for arg in outputs {
+            if !matches!(&arg.value.kind,T::Named(path) if path.as_slice()==["_"]){
+                validate_declared_parameter_type(project,module,&arg.value,allowed,&format!("{subject} bound"),diagnostics);
+            }
+        }
+    }
+    if args.len()!=expected {
+        diagnostics.push(Diagnostic::error("HUE-R009",format!("{subject} bound needs {expected} caller input arguments"),bound.span));return;
+    }
+    if matches!(&bound.kind,T::AssociatedRef{..}) {
+        match declared_output_arguments(project,id,bound) {
+            Err(message)=>diagnostics.push(Diagnostic::error("HUE-R009",message,bound.span)),
+            Ok(args) if args.iter().flatten().any(|ty|matches!(&ty.kind,T::Named(path) if path.as_slice()==["_"]))=>
+                diagnostics.push(Diagnostic::error("HUE-R009","'_' is not an associated output bound constraint",bound.span)),
+            _=>{}
+        }
+    }
+}
+
+fn validate_impl_constraints(loader:&mut Loader<'_>){
+    for (module,_,_,item) in &loader.impls {
+        if item.generic_parameters.iter().all(|param|param.bound.is_none()&&param.default.is_none())&&item.where_predicates.is_empty(){continue;}
+        let mut names=item.generic_parameters.iter().map(|param|param.name.clone()).collect::<BTreeSet<_>>();
+        names.insert("Self".into());
+        let mut all=names.clone();
+        if let Some((path,_))=traits::trait_reference(&item.trait_ty){
+            if let Ok((Target::Trait(id),_))=loader.project.lookup(*module,path){
+                all.extend(loader.project.traits[id].declaration.generics.iter().cloned());
+            }
+        }
+        for param in &item.generic_parameters{
+            if let Some(default)=&param.default{
+                validate_declared_parameter_type(&loader.project,*module,default,&names,&format!("implementation parameter '{}' default",param.name),&mut loader.diagnostics);
+                let mut check=default.clone();
+                traits::visit_type(&mut check,&mut |node|if let Node::Ty(t)=node{
+                    if matches!(&t.kind,T::Projection(..)){
+                        loader.diagnostics.push(Diagnostic::error("HUE-R009","implementation parameter default cannot yet project associated outputs before witness materialization",t.span));
+                    }
+                });
+            }
+            if let Some(bound)=&param.bound{
+                validate_declared_bound(&loader.project,*module,bound,&all,&format!("implementation parameter '{}'",param.name),&mut loader.diagnostics);
+            }
+        }
+        for predicate in &item.where_predicates{
+            validate_declared_parameter_type(&loader.project,*module,&predicate.subject,&all,"implementation where subject",&mut loader.diagnostics);
+            validate_declared_bound(&loader.project,*module,&predicate.bound,&all,"implementation where predicate",&mut loader.diagnostics);
+        }
+    }
+}
 
 /// A compiler-owned semantic demand carries only stable nominal identities.
 /// It cannot authorize an implementation, suppress a visibility check, or
@@ -96,10 +338,10 @@ impl Project {
     pub(crate) fn request_bound_pair(&self,caller:usize,template:&super::BoundFunction,first:&crate::ir::Type,second:&crate::ir::Type){
         let (Some(a),Some(b))=(traits::typed_type_key(first),traits::typed_type_key(second)) else{return;};
         if template.pair_instances.contains_key(&(a.clone(),b.clone())){return;}
-        let Some((at,bt))=template.pair_traits else{return;};let from=self.functions[caller].module;
-        // Missing exact type pairs only. Existing but invisible candidates do
-        // not gain visibility by requesting a replay.
-        let possible=|trait_id,receiver:&str|self.open_bound_traits.contains(&trait_id)||self.scoped.implementations.iter().enumerate().any(|(id,imp)|imp.key.trait_id==trait_id&&imp.key.receiver==receiver&&self.implementation_visible(from,id,None));
+        let Some((at,bt))=template.pair_traits.as_ref() else{return;};let from=self.functions[caller].module;
+        // Missing exact type pairs only. Input application identity is part
+        // of the request's authority; invisible witnesses do not become visible.
+        let possible=|(trait_id,inputs):&(usize,Vec<String>),receiver:&str|self.open_bound_traits.contains(trait_id)||self.scoped.implementations.iter().enumerate().any(|(id,imp)|imp.key.trait_id==*trait_id&&imp.key.arguments==*inputs&&imp.key.receiver==receiver&&self.implementation_visible(from,id,None));
         if !possible(at,&a)||!possible(bt,&b){return;}
         let (Some(a),Some(b))=(DemandType::from_typed(self,first),DemandType::from_typed(self,second)) else{return;};
         self.queue_bound_demand(Demand::Pair(DeclKey::new(self,template.module,&template.function.name),a,b));
@@ -121,16 +363,235 @@ struct Specializations {
     layout_path: String,
 }
 
+/// Validate named and positional outputs against the resolved declaration.
+/// Keep missing entries explicit: omitted bound outputs are unconstrained,
+/// whereas an implementation must provide every declared output.
+fn declared_output_arguments(
+    project: &Project, id: usize, ty: &Type,
+) -> Result<Vec<Option<Type>>, String> {
+    let T::AssociatedRef { inputs, outputs, .. } = &ty.kind else {
+        return Err("expected bracketed associated output arguments".into());
+    };
+    let declaration=&project.traits[id].declaration;
+    let names=declaration.associated_names().collect::<Vec<_>>();
+    if names.is_empty() {
+        return Err(format!("trait '{}' declares no associated outputs",declaration.name));
+    }
+    if inputs.len()!=declaration.input_generics().len() {
+        return Err(format!("trait '{}' needs {} caller input arguments before its associated outputs",declaration.name,declaration.input_generics().len()));
+    }
+    let mut assigned=vec![None;names.len()];
+    for arg in outputs {
+        let index=if let Some(name)=&arg.name {
+            names.iter().position(|member| *member==name)
+                .ok_or_else(||format!("unknown associated output '{name}' on trait '{}'",declaration.name))?
+        } else {
+            assigned.iter().position(Option::is_none)
+                .ok_or_else(||format!("too many associated outputs for trait '{}'",declaration.name))?
+        };
+        if assigned[index].is_some() {
+            return Err(format!("associated output '{}' is specified more than once",names[index]));
+        }
+        assigned[index]=Some(arg.value.clone());
+    }
+    Ok(assigned)
+}
+
+pub(super) fn bound_output_constraints(project:&Project,module:usize,id:usize,bound:&Type,parameter:&str)
+    -> Result<Vec<(usize,String)>,String> {
+    if !matches!(&bound.kind,T::AssociatedRef { .. }) { return Ok(Vec::new()); }
+    declared_output_arguments(project,id,bound)?.into_iter().enumerate().filter_map(|(index,ty)|ty.map(|ty|(index,ty)))
+        .map(|(index,ty)| {
+            if matches!(&ty.kind,T::Named(path) if path.as_slice()==["_"]){return Err("'_' infers an implementation output, not a bound constraint".into());}
+            project.trait_argument_keys(module,&[ty],1,Some(parameter))
+                .and_then(|mut keys|keys.pop()).map(|key|(index,key))
+                .ok_or_else(||"associated output constraint needs a supported concrete type".into())
+        })
+        .collect()
+}
+
+fn normalize_header_impl(loader:&mut Loader<'_>,module:usize,span:Span,item:&mut ImplDecl)->bool {
+    // An omitted output header is an inference/default request only for
+    // a resolved associated trait. Legacy body definitions stay unchanged.
+    if item.associated.is_none() && !matches!(&item.trait_ty.kind,T::AssociatedRef { .. }) {
+        if let Some((path,inputs))=traits::trait_reference(&item.trait_ty) {
+            if associated(&loader.project,module,path).is_some(){
+                item.trait_ty.kind=T::AssociatedRef{path:path.to_vec(),inputs:inputs.to_vec(),input_names:Vec::new(),outputs:Vec::new()};
+            }
+        }
+    }
+    let T::AssociatedRef {path,inputs,..}=&item.trait_ty.kind else{return true;};
+    let (path,inputs)=(path.clone(),inputs.clone());
+    let result=(||{
+        let (Target::Trait(id),_)=loader.project.lookup(module,&path)? else {
+            return Err("associated output arguments require a resolved trait".into());
+        };
+        if item.associated.is_some() {
+            return Err("specify associated outputs in the impl header or legacy body types, not both".into());
+        }
+        let names=loader.project.traits[id].declaration.associated_names().cloned().collect::<Vec<_>>();
+        let assigned=declared_output_arguments(&loader.project,id,&item.trait_ty)?;
+        let specs=&loader.project.traits[id].declaration.associated_parameters;
+        let mut values=names.into_iter().zip(assigned).map(|(name,value)|{
+            let value=match value {
+                Some(ty) if matches!(&ty.kind,T::Named(path) if path.as_slice()==["_"])=>AssociatedValue::Infer,
+                Some(ty)=>AssociatedValue::Type(ty),
+                None if specs.iter().any(|spec|spec.name==name&&spec.default.is_some())=>AssociatedValue::Default,
+                None=>AssociatedValue::Infer,
+            };
+            (name,value)
+        }).collect::<Vec<_>>().into_iter();
+        let (name,value)=values.next().expect("validated nonempty output declaration");
+        item.associated=Some(Box::new(AssociatedDef {
+            capacity:item.plain_capacity.take(),name,generics:std::mem::take(&mut item.plain_generics),
+            value,additional:values.collect(),
+        }));
+        item.trait_ty.kind=if inputs.is_empty(){T::Named(path)}else{T::Generic(path,inputs)};
+        Ok::<(),String>(())
+    })();
+    match result {
+        Ok(())=>true,
+        Err(message)=>{
+            loader.diagnostics.push(Diagnostic::error("HUE-R009",message,span));
+            false
+        }
+    }
+}
+
+/// Resolve the declaration lane before interpreting named/default caller
+/// inputs. These values are never inferred from associated output types.
+fn normalize_input_application(loader:&mut Loader<'_>,module:usize,id:usize,ty:&mut Type) {
+    let Some((path,args))=traits::trait_reference(ty) else{return;};
+    let input_arity=loader.project.traits[id].declaration.input_parameters.len();
+    let named=matches!(&ty.kind,T::AssociatedRef{input_names,..} if input_names.iter().any(Option::is_some));
+    // Ordinary exact positional applications need no clone or normalization.
+    // An output-only trait's old explicit angle arguments remain supported
+    // legacy output constraints. Only actual caller inputs are normalized.
+    if !named&&(input_arity==0||args.len()==input_arity){return;}
+    let path=path.to_vec();let args=args.to_vec();
+    let declaration=loader.project.traits[id].declaration.clone();
+    let owner=loader.project.traits[id].module;
+    let params=&declaration.input_parameters;
+    let input_names=match &ty.kind {T::AssociatedRef{input_names,..}=>input_names.clone(),_=>Vec::new()};
+    let mut slots=vec![None;params.len()];
+    for (i,arg) in args.into_iter().enumerate(){
+        let index=if let Some(name)=input_names.get(i).and_then(|name|name.as_ref()){
+            params.iter().position(|param|param.name==*name)
+        }else{slots.iter().position(Option::is_none)};
+        let Some(index)=index else{
+            loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("trait '{}' needs {} caller input arguments; unknown named or excessive caller input",declaration.name,params.len()),ty.span));return;
+        };
+        if slots[index].is_some(){
+            loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("caller input '{}' is specified more than once",params[index].name),ty.span));return;
+        }
+        slots[index]=Some(arg);
+    }
+    let mut bindings=Bindings::new();
+    for (param,slot) in params.iter().zip(&slots){if let Some(actual)=slot{bindings.insert(param.name.clone(),actual.clone());}}
+    loop {
+        let ready=slots.iter().enumerate().filter_map(|(index,slot)| {
+            if slot.is_some(){return None;}
+            let mut default=params[index].default.clone()?;
+            let mut missing=false;
+            traits::visit_type(&mut default,&mut |node|if let Node::Ty(t)=node{
+                if let T::Named(path)=&t.kind && let [name]=path.as_slice() {
+                    if params.iter().any(|p|p.name==*name)&&!bindings.contains_key(name){missing=true;}
+                    if name=="Self"||declaration.associated_names().any(|output|output==name){missing=true;}
+                }
+            });
+            (!missing).then_some((index,default))
+        }).collect::<Vec<_>>();
+        if ready.is_empty(){break;}
+        for (index,default) in ready {
+            let actual=rebind_parameters(&mut loader.project,owner,module,default,&bindings);
+            bindings.insert(params[index].name.clone(),actual.clone());slots[index]=Some(actual);
+        }
+    }
+    let Some(inputs)=slots.into_iter().collect::<Option<Vec<_>>>() else{
+        loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("trait '{}' needs {} caller input arguments (missing input or cyclic/unresolved default)",declaration.name,params.len()),ty.span));return;
+    };
+    let outputs=match &mut ty.kind{T::AssociatedRef{outputs,..}=>std::mem::take(outputs),_=>Vec::new()};
+    ty.kind=if outputs.is_empty(){
+        if inputs.is_empty(){T::Named(path)}else{T::Generic(path,inputs)}
+    }else{T::AssociatedRef{path,inputs,input_names:Vec::new(),outputs}};
+}
+
+fn trait_reference_id(loader:&Loader<'_>,module:usize,ty:&Type,provider_selection:bool)->Option<usize>{
+    let (path,_)=traits::trait_reference(ty)?;
+    let declared=match loader.project.lookup(module,path){Ok((Target::Trait(id),_))=>Some(id),_=>None};
+    if provider_selection {
+        let (name,provider_path)=path.split_last()?;
+        if !provider_path.is_empty() {
+            if let Ok((Target::Module(provider),_))=loader.project.lookup(module,provider_path) {
+                if declared.is_none_or(|id|loader.project.traits[id].module!=provider){
+                    let candidates=loader.impls.iter().filter_map(|(owner,_,visibility,item)|{
+                        if *owner!=provider||visibility.is_private()||!loader.project.visible(module,provider,*visibility){return None;}
+                        let (path,_)=traits::trait_reference(&item.trait_ty)?;
+                        let Ok((Target::Trait(id),_))=loader.project.lookup(provider,path) else{return None;};
+                        declared.map_or_else(||loader.project.traits[id].declaration.name==*name,|declared|declared==id).then_some(id)
+                    }).collect::<BTreeSet<_>>();
+                    if candidates.len()==1{return candidates.first().copied();}
+                }
+            }
+        }
+    }
+    declared
+}
+
+fn normalize_trait_input_applications(loader:&mut Loader<'_>){
+    // General record generic arguments remain untouched; only actual trait
+    // reference positions are processed after nominal import resolution.
+    for index in 0..loader.impls.len(){
+        let (module,_,_,item)=&loader.impls[index];let module=*module;
+        let mut ty=item.trait_ty.clone();
+        let mut parameters=item.generic_parameters.clone();let mut predicates=item.where_predicates.clone();
+        if let Some(id)=trait_reference_id(loader,module,&ty,false){normalize_input_application(loader,module,id,&mut ty);}
+        for bound in parameters.iter_mut().filter_map(|param|param.bound.as_mut()).chain(predicates.iter_mut().map(|predicate|&mut predicate.bound)){
+            if let Some(id)=trait_reference_id(loader,module,bound,false){normalize_input_application(loader,module,id,bound);}
+        }
+        loader.impls[index].3.trait_ty=ty;
+        loader.impls[index].3.generic_parameters=parameters;loader.impls[index].3.where_predicates=predicates;
+    }
+    for index in 0..loader.impl_uses.len(){
+        let (module,_,ty,_)=&loader.impl_uses[index];let module=*module;let mut ty=ty.clone();
+        if let Some(id)=trait_reference_id(loader,module,&ty,true){normalize_input_application(loader,module,id,&mut ty);loader.impl_uses[index].2=ty;}
+    }
+    for index in 0..loader.project.bound_functions.len(){
+        let entry=&loader.project.bound_functions[index];let module=entry.module;
+        let mut first=entry.function.trait_bound.clone();let mut second=entry.function.second_trait_bound.clone();
+        for ty in first.iter_mut().chain(second.iter_mut()){
+            if let Some(id)=trait_reference_id(loader,module,ty,false){normalize_input_application(loader,module,id,ty);}
+        }
+        loader.project.bound_functions[index].function.trait_bound=first;
+        loader.project.bound_functions[index].function.second_trait_bound=second;
+    }
+    for index in 0..loader.project.traits.len(){
+        let entry=&loader.project.traits[index];let module=entry.module;
+        let mut inputs=entry.declaration.input_parameters.clone();let mut outputs=entry.declaration.associated_parameters.clone();
+        let mut predicates=entry.declaration.where_predicates.clone();
+        for bound in inputs.iter_mut().chain(outputs.iter_mut()).filter_map(|parameter|parameter.bound.as_mut())
+            .chain(predicates.iter_mut().map(|predicate|&mut predicate.bound)){
+            if let Some(id)=trait_reference_id(loader,module,bound,false){normalize_input_application(loader,module,id,bound);}
+        }
+        loader.project.traits[index].declaration.input_parameters=inputs;
+        loader.project.traits[index].declaration.associated_parameters=outputs;
+        loader.project.traits[index].declaration.where_predicates=predicates;
+    }
+}
+
 pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::ValueRequest>>) {
+    normalize_trait_input_applications(loader);
+    validate_output_declarations(loader);
+    validate_impl_constraints(loader);
     if !loader
         .impls
         .iter()
-        .any(|(_, _, _, i)| i.associated.is_some() || i.is_open_pattern())
+        .any(|(_, _, _, i)| i.associated.is_some() || i.is_open_pattern() || !i.where_predicates.is_empty() || matches!(&i.trait_ty.kind,T::AssociatedRef { .. }))
         && !loader
             .project
             .traits
             .iter()
-            .any(|t| t.declaration.associated.is_some())
+            .any(|t| t.declaration.associated.is_some()||!t.declaration.where_predicates.is_empty()||t.declaration.input_parameters.iter().any(|parameter|parameter.bound.is_some()))
         && !loader.project.bound_functions.iter().any(|f|f.function.second_trait_bound.is_some())
     {
         return;
@@ -150,7 +611,8 @@ pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::Val
         let decl=&loader.project.traits[id].declaration;
         (args.is_empty() && decl.generics.is_empty() && decl.associated.is_none()).then_some(id)
     }).collect();
-    for (module, span, visibility, item) in std::mem::take(&mut loader.impls) {
+    for (module, span, visibility, mut item) in std::mem::take(&mut loader.impls) {
+        if !normalize_header_impl(loader,module,span,&mut item) { continue; }
         let maybe_trait = traits::trait_reference(&item.trait_ty)
             .and_then(|(path, _)| associated(&loader.project, module, path));
         let Some(def) = &item.associated else {
@@ -166,14 +628,14 @@ pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::Val
                 traits::visit_type(&mut target,&mut |node| if let Node::Ty(t)=node {
                     if let T::Named(path)=&t.kind && let [n]=path.as_slice() {used.insert(n.clone());}
                 });
-                let valid=types.iter().all(|n| n!="Self" && !traits::is_named_concrete(n) && used.contains(n) && names.insert(n))
+                let valid=types.iter().all(|n| n!="Self" && !traits::is_named_concrete(n) && (used.contains(n)||has_impl_default(&item,n)) && names.insert(n))
                     && valid_capacity_pattern(&item.target,capacity)
                     && capacity.is_none_or(|n| n!="Self" && !names.iter().any(|t| t.as_str()==n) && has_extent(&item.target,n));
                 if !valid || !visibility.is_private() || !matches!(&item.trait_ty.kind,T::Named(_)) {
                     loader.diagnostics.push(Diagnostic::error("HUE-R009","open ordinary trait impl requires a private, parameter-free interface and distinct receiver parameters",span));
                     continue;
                 }
-                if !item.is_open_pattern(){concrete.push((id,module,item.target.clone(),span));}
+                if !item.is_open_pattern(){concrete.push((id,module,item.target.clone(),Vec::new(),span,(module,span.file,span.start,span.end)));}
                 state.patterns.entry(id).or_default().push((module,span,visibility,item));
             } else if let Some(id) = maybe_trait {
                 loader.diagnostics.push(Diagnostic::error(
@@ -207,15 +669,15 @@ pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::Val
         let defined_names = def.names().collect::<BTreeSet<_>>();
         if declared_names != defined_names
             || defined_names.len() != 1 + def.additional.len()
-            || !matches!(&item.trait_ty.kind, T::Named(_))
-            || !visibility.is_private()
+            || !traits::trait_reference(&item.trait_ty).is_some_and(|(_,inputs)|inputs.len()==decl.input_generics().len())
+            || (!visibility.is_private() && item.is_open_pattern())
         {
             loader.diagnostics.push(Diagnostic::error(
                 "HUE-R009",
                 format!(
-                    "use an unscoped impl of '{}' and define exactly the associated types '{}'",
-                    decl.name,
-                    decl.associated_names().cloned().collect::<Vec<_>>().join(", ")
+                    "define exactly the associated types '{}' for '{}' (open associated impls remain unscoped)",
+                    decl.associated_names().cloned().collect::<Vec<_>>().join(", "),
+                    decl.name
                 ),
                 span,
             ));
@@ -253,7 +715,8 @@ pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::Val
             continue;
         }
         if def.generics.is_empty() && def.capacity.is_none() {
-            concrete.push((id, module, item.target.clone(), span));
+            let inputs=traits::trait_reference(&item.trait_ty).expect("validated trait application").1.to_vec();
+            concrete.push((id, module, item.target.clone(), inputs, span,(module,span.file,span.start,span.end)));
         }
         state
             .patterns
@@ -261,8 +724,22 @@ pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::Val
             .or_default()
             .push((module, span, visibility, item));
     }
-    for (id, module, ty, span) in concrete {
-        state.project(loader, module, id, ty, span);
+    // Ordinary concrete traits do not pass through associated specialization.
+    // Validate any declared caller input bounds on those exact impls too.
+    let ordinary_checks=loader.impls.iter().filter_map(|(module,span,_,item)|{
+        let (path,args)=traits::trait_reference(&item.trait_ty)?;
+        let Ok((Target::Trait(id),_))=loader.project.lookup(*module,path) else{return None;};
+        let decl=&loader.project.traits[id].declaration;
+        ((decl.input_parameters.iter().any(|param|param.bound.is_some())||!decl.where_predicates.is_empty()||!item.where_predicates.is_empty())&&args.len()==decl.input_generics().len())
+            .then(||(*module,*span,id,item.clone(),args.to_vec()))
+    }).collect::<Vec<_>>();
+    for (module,span,id,item,inputs) in ordinary_checks {
+        state.register_parameter_checks(loader,id,module,&item,&inputs,&[],&[],span);
+        let bindings=loader.project.traits[id].declaration.input_generics().iter().cloned().zip(inputs).collect::<Bindings>();
+        state.register_impl_checks(loader,module,&item,&bindings,span);
+    }
+    for (id, module, ty, inputs, span, witness) in concrete {
+        state.materialize_application(loader, module, id, ty, inputs, span, Some(witness));
     }
     loader.project.open_bound_traits=state.patterns.iter().filter_map(|(id,items)|items.iter().any(|item|item.3.is_open_pattern()).then_some(*id)).collect();
     if let Some(requests)=requests {
@@ -278,12 +755,12 @@ pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::Val
                 Demand::Pair(key,a,b)=>{
                     let Some(index)=key.pair_index(&loader.project) else{continue;};
                     let template=&loader.project.bound_functions[index];let f=&template.function;let (module,span)=(template.module,template.span);
-                    let resolve=|bound:&Type|traits::trait_reference(bound).and_then(|(path,args)|if args.is_empty(){match loader.project.lookup(module,path).ok()?.0{Target::Trait(id)=>Some(id),_=>None}}else{None});
-                    let (Some(at),Some(bt))=(f.trait_bound.as_ref().and_then(resolve),f.second_trait_bound.as_ref().and_then(resolve)) else{continue;};
+                    let resolve=|bound:&Type|pair_application(&loader.project,module,bound);
+                    let (Some((at,ai)),Some((bt,bi)))=(f.trait_bound.as_ref().and_then(resolve),f.second_trait_bound.as_ref().and_then(resolve)) else{continue;};
                     let (Some(a),Some(b))=(a.syntax(&mut loader.project,module,span),b.syntax(&mut loader.project,module,span)) else{continue;};
                     let (Some(ak),Some(bk))=(self::key(&loader.project,module,&a),self::key(&loader.project,module,&b)) else{continue;};
                     loader.project.bound_functions[index].pair_demands.insert((ak,bk));
-                    state.demand_trait(loader,module,at,a,span);state.demand_trait(loader,module,bt,b,span);
+                    state.demand_application(loader,module,at,a,ai,span);state.demand_application(loader,module,bt,b,bi,span);
                 }
             }
         }
@@ -332,6 +809,18 @@ pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::Val
     let mut functions=std::mem::take(&mut loader.project.functions);
     export_adapters(loader, &mut state, &mut functions);
     loader.project.functions = functions;
+}
+
+// The generic template's resolved declaration fixes caller inputs for each
+// independent side. Legacy output-only angle arguments remain constraints;
+// they never become caller input demands.
+fn pair_application(project:&Project,module:usize,bound:&Type)->Option<(usize,Vec<Type>)>{
+    let (path,args)=traits::trait_reference(bound)?;
+    let (Target::Trait(id),_)=project.lookup(module,path).ok()?else{return None;};
+    let declaration=&project.traits[id].declaration;
+    let arity=declaration.input_generics().len();
+    if args.len()!=arity&&!(declaration.associated.is_some()&&arity==0&&args.len()==declaration.generics.len()){return None;}
+    Some((id,args[..arity].to_vec()))
 }
 
 fn associated(p: &Project, module: usize, path: &[String]) -> Option<usize> {
@@ -421,9 +910,70 @@ fn bound_member(project:&Project,module:usize,trait_id:usize,parameter:&str,ty:&
     let member=match &ty.kind {
         T::Generic(path,args) if args.len()==1 && parameter_type(&args[0])=>path.split_last().and_then(|(member,trait_path)|(associated(project,module,trait_path)==Some(trait_id)).then_some(member)),
         T::Named(path)=>match path.as_slice(){[owner,member] if owner==parameter=>Some(member),_=>None},
+        T::Projection(base,member) if parameter_type(base)=>Some(member),
         _=>None,
     }?;
     associated_index(project,trait_id,member)
+}
+
+impl Project {
+    /// Declaration-only type validation for an interface-bounded template with
+    /// no concrete specialization demand. An abstract output is a parameter,
+    /// NOT a concrete layout, selected implementation, or executable proof.
+    /// Keep these synthetic parameter identities local to signature checking.
+    pub(crate) fn abstract_bound_signature_type(
+        &self, template: &super::BoundFunction, mut ty: Type,
+        params: &mut Vec<String>, diagnostics: &mut Vec<Diagnostic>,
+    ) -> Type {
+        let function = &template.function;
+        let bounds = [function.trait_bound.as_ref(), function.second_trait_bound.as_ref()]
+            .into_iter().enumerate().filter_map(|(index,bound)| {
+                let parameter = function.generics.get(index)?;
+                let (path,_) = traits::trait_reference(bound?)?;
+                let (Target::Trait(id),_) = self.lookup(template.module,path).ok()? else {return None};
+                Some((index,parameter,id))
+            }).collect::<Vec<_>>();
+        let is_parameter = |ty: &Type| matches!(&ty.kind,T::Named(path)
+            if matches!(path.as_slice(),[name] if function.generics.contains(name)));
+        traits::visit_type(&mut ty,&mut |node| {
+            let Node::Ty(t)=node else {return};
+            let candidates=bounds.iter().filter_map(|(index,parameter,id)| {
+                bound_member(self,template.module,*id,parameter,t)
+                    .map(|member|(*index,*id,member))
+            }).collect::<Vec<_>>();
+            match candidates.as_slice() {
+                [(index,id,member)] => {
+                    let name=format!("<abstract associated output {index}:{id}:{member}>");
+                    if !params.contains(&name) {params.push(name.clone());}
+                    t.kind=T::Named(vec![name]);
+                    return;
+                }
+                [] => {}
+                _ => {
+                    diagnostics.push(Diagnostic::error("HUE-R009",
+                        "ambiguous associated output across declared parameter bounds",t.span));
+                    t.kind=T::Error;return;
+                }
+            }
+            // Do not let an unrecognized dependent member fall through to a
+            // same-spelled module, nominal enum, or unrelated trait lookup.
+            // Ordinary generic record applications are not projections.
+            let dependent_projection=match &t.kind {
+                T::Projection(base,_)=>is_parameter(base),
+                T::Named(path)=>matches!(path.as_slice(),[parameter,_]
+                    if function.generics.contains(parameter)),
+                T::Generic(path,args) if args.len()==1&&is_parameter(&args[0]) =>
+                    path.split_last().is_some_and(|(_,owner)|associated(self,template.module,owner).is_some()),
+                _=>false,
+            };
+            if dependent_projection {
+                diagnostics.push(Diagnostic::error("HUE-R009",
+                    "associated output is not declared by a matching bound on this type parameter",t.span));
+                t.kind=T::Error;
+            }
+        });
+        ty
+    }
 }
 
 /// Replace only projections of the bound receiver and its selected trait.
@@ -432,11 +982,14 @@ fn bound_member(project:&Project,module:usize,trait_id:usize,parameter:&str,ty:&
 /// method witness and let the normal type checker/verifier check each body.
 pub(super) fn lower_bound_projection(
     project: &mut Project, module: usize, function: &mut crate::syntax::Function,
-    trait_id: usize, parameter: &str, receiver_module: usize, receiver_key: &str, outputs: &[Type],
+    trait_id: usize, parameter: &str, receiver_module: usize, receiver_key: &str, inputs:&[Type], outputs: &[Type],
 ) {
     let names=project.traits[trait_id].declaration.associated_names().cloned().collect::<Vec<_>>();
     if names.is_empty() || names.len()!=outputs.len() { return; }
+    let legacy_receiver_argument=inputs.is_empty();
     let outputs=outputs.iter().cloned().map(|output| rebind(project, receiver_module, module, output)).collect::<Vec<_>>();
+    let mut full_arguments=inputs.iter().cloned().map(|input|rebind(project,receiver_module,module,input)).collect::<Vec<_>>();
+    full_arguments.extend(outputs.iter().cloned());
     let parameter_type = |t: &Type| matches!(&t.kind, T::Named(path) if path.as_slice() == [parameter]);
     traits::visit_function(function, |node| match node {
         Node::Ty(ty) => {
@@ -444,10 +997,10 @@ pub(super) fn lower_bound_projection(
         }
         Node::Expr(e) => {
             if let E::TraitMethodPath(call) = &mut e.kind
-                && call.target.is_none() && call.arguments.len() == 1 && parameter_type(&call.arguments[0])
+                && legacy_receiver_argument && call.target.is_none() && call.arguments.len() == 1 && parameter_type(&call.arguments[0])
                 && associated(project, module, &call.trait_path) == Some(trait_id) {
                 call.target = Some(receiver_key.to_owned());
-                call.arguments = outputs.clone();
+                call.arguments = full_arguments.clone();
             }
         }
     });
@@ -685,8 +1238,10 @@ impl Specializations {
                     // Nested calls are visited before their parent. Only use
                     // an output already selected by that exact receiver;
                     // inference itself must not create speculative impls.
-                    let (index,id,receiver)=self.bound_receiver(loader,module,expr,locals)?;
-                    let (selected,outputs)=self.outputs.get(&(id,key(&loader.project,module,&receiver)?))?.clone();
+                    let (index,id,receiver,inputs)=self.bound_receiver(loader,module,expr,locals)?;
+                    let application=Self::application_key(&loader.project,module,id,&receiver,&inputs)?;
+                    let witness=self.selected_pattern(loader,module,&application,&receiver,&inputs).ok()?;
+                    let (selected,outputs)=self.outputs.get(&(application,witness))?.clone();
                     let entry=loader.project.bound_functions.get(index)?;
                     let (owner,parameter,mut ret)=(entry.module,entry.function.generics.first()?.clone(),entry.function.ret.clone()?);
                     let mut bindings=Bindings::new();
@@ -741,7 +1296,7 @@ impl Specializations {
         }
     }
 
-    fn bound_receiver(&self,loader:&mut Loader<'_>,module:usize,expr:&crate::syntax::Expr,locals:&LocalTypes)->Option<(usize,usize,Type)> {
+    fn bound_receiver(&self,loader:&mut Loader<'_>,module:usize,expr:&crate::syntax::Expr,locals:&LocalTypes)->Option<(usize,usize,Type,Vec<Type>)> {
         let E::Call(callee,args,_) = &expr.kind else { return None; };
         let E::Path(path) = &callee.kind else { return None; };
         if path.len()==1 && locals.contains_key(&path[0]) { return None; }
@@ -749,8 +1304,10 @@ impl Specializations {
         let bound = &loader.project.bound_functions[index];
         if args.len()!=bound.function.params.len() || !bound.function.value_params.is_empty(){return None;}
         let (trait_path,type_args) = bound.function.trait_bound.as_ref().and_then(traits::trait_reference)?;
-        if !type_args.is_empty() { return None; }
         let (Target::Trait(id),_)=loader.project.lookup(bound.module,trait_path).ok()? else{return None;};
+        let input_count=loader.project.traits[id].declaration.input_generics().len();
+        if type_args.len()!=input_count { return None; }
+        let (bound_owner,raw_inputs)=(bound.module,type_args.to_vec());
         if !self.patterns.contains_key(&id){return None;}
         let first = bound.function.params.first()?;
         let (receiver,expects_ref)=match &first.ty.kind { T::Pointer{inner,..}=>(inner.as_ref(),true), _=>(&first.ty,false) };
@@ -763,21 +1320,28 @@ impl Specializations {
             let T::Pointer{inner,..}=ty.kind else { return None; };
             ty=*inner;
         }
-        key(&loader.project,module,&ty)?;
-        Some((index,id,ty))
+        let inputs=raw_inputs.into_iter().map(|input|rebind(&mut loader.project,bound_owner,module,input)).collect::<Vec<_>>();
+        Self::application_key(&loader.project,module,id,&ty,&inputs)?;
+        Some((index,id,ty,inputs))
+    }
+
+    fn application_key(project:&Project,module:usize,id:usize,ty:&Type,inputs:&[Type])->Option<Application>{
+        if inputs.len()!=project.traits[id].declaration.input_generics().len(){return None;}
+        Some((id,inputs.iter().map(|input|key(project,module,input)).collect::<Option<Vec<_>>>()?,key(project,module,ty)?))
     }
 
     fn demand_trait(&mut self,loader:&mut Loader<'_>,module:usize,id:usize,ty:Type,span:Span) {
+        self.demand_application(loader,module,id,ty,Vec::new(),span);
+    }
+
+    fn demand_application(&mut self,loader:&mut Loader<'_>,module:usize,id:usize,ty:Type,inputs:Vec<Type>,span:Span) {
         let ty=rebind(&mut loader.project,module,module,ty);
-        let Some(receiver_key)=key(&loader.project,module,&ty) else{return;};
-        if self.outputs.contains_key(&(id,receiver_key)){return;}
-        if !self.patterns.get(&id).is_some_and(|patterns|patterns.iter().any(|item|{
-            let (params,capacity)=item.3.pattern_params();
-            let mut args=Bindings::new();
-            item.3.is_open_pattern() && unify(&loader.project,item.0,&item.3.target,module,&ty,params,&mut args)
-                && args.len()==params.len() && capacity_matches(&loader.project,module,&item.3.target,&ty,capacity)
-        })){return;}
-        self.project(loader,module,id,ty,span);
+        let Some(application)=Self::application_key(&loader.project,module,id,&ty,&inputs) else{return;};
+        let witnesses=self.visible_patterns(loader,module,&application,&ty,&inputs);
+        for witness in witnesses {
+            if self.outputs.contains_key(&(application.clone(),witness)){continue;}
+            self.materialize_application(loader,module,id,ty.clone(),inputs.clone(),span,Some(witness));
+        }
     }
 
     fn discover_explicit_inherent(&mut self,loader:&mut Loader<'_>,module:usize,callee:&crate::syntax::Expr){
@@ -800,18 +1364,8 @@ impl Specializations {
     fn discover_call(&mut self, loader: &mut Loader<'_>, module: usize, expr: &crate::syntax::Expr, locals: &LocalTypes) {
         if let E::Call(callee,_,_)=&expr.kind{self.discover_explicit_inherent(loader,module,callee);}
         if self.discover_pair_call(loader,module,expr,locals){return;}
-        let Some((_,id,ty))=self.bound_receiver(loader,module,expr,locals) else{return;};
-        // Already materialized concrete and generic implementations are
-        // reused by local return-shape propagation and normal type checking.
-        if self.outputs.contains_key(&(id,key(&loader.project,module,&ty).unwrap())){return;}
-        if !self.patterns.get(&id).is_some_and(|patterns| patterns.iter().any(|item| {
-            let (params,capacity)=item.3.pattern_params();
-            if !item.3.is_open_pattern() { return false; }
-            let mut args=Bindings::new();
-            unify(&loader.project,item.0,&item.3.target,module,&ty,params,&mut args)
-                && args.len()==params.len() && capacity_matches(&loader.project,module,&item.3.target,&ty,capacity)
-        })) { return; }
-        self.project(loader,module,id,ty,expr.span);
+        let Some((_,id,ty,inputs))=self.bound_receiver(loader,module,expr,locals) else{return;};
+        self.demand_application(loader,module,id,ty,inputs,expr.span);
     }
 
     fn discover_pair_call(&mut self,loader:&mut Loader<'_>,module:usize,expr:&crate::syntax::Expr,locals:&LocalTypes)->bool {
@@ -821,14 +1375,17 @@ impl Specializations {
         let template=&loader.project.bound_functions[index];let f=&template.function;
         if f.second_trait_bound.is_none(){return false;}
         let Some(slot)=template.pair_input else{return true;};
-        let bound_id=|ty:&Type|traits::trait_reference(ty).and_then(|(p,a)|if a.is_empty(){match loader.project.lookup(template.module,p).ok()?.0 {Target::Trait(id)=>Some(id),_=>None}}else{None});
-        let Some(first)=f.trait_bound.as_ref().and_then(bound_id) else{return true;};
-        let Some(second)=f.second_trait_bound.as_ref().and_then(bound_id) else{return true;};
+        let owner=template.module;
+        let resolve=|ty:&Type|pair_application(&loader.project,owner,ty);
+        let Some((first,first_inputs))=f.trait_bound.as_ref().and_then(resolve) else{return true;};
+        let Some((second,second_inputs))=f.second_trait_bound.as_ref().and_then(resolve) else{return true;};
+        let first_inputs=first_inputs.into_iter().map(|ty|rebind(&mut loader.project,owner,module,ty)).collect::<Vec<_>>();
+        let second_inputs=second_inputs.into_iter().map(|ty|rebind(&mut loader.project,owner,module,ty)).collect::<Vec<_>>();
         let known=[args.first().and_then(|a|self.local_type(loader,module,a,locals)),args.get(slot).and_then(|a| self.local_type(loader,module,a,locals))];
         let [a,b]=known;
         let a=a.map(|ty|rebind(&mut loader.project,module,module,ty));let b=b.map(|ty|rebind(&mut loader.project,module,module,ty));
-        if let Some(ty)=a.clone(){self.demand_trait(loader,module,first,ty,expr.span);}
-        if let Some(ty)=b.clone(){self.demand_trait(loader,module,second,ty,expr.span);}
+        if let Some(ty)=a.clone(){self.demand_application(loader,module,first,ty,first_inputs,expr.span);}
+        if let Some(ty)=b.clone(){self.demand_application(loader,module,second,ty,second_inputs,expr.span);}
         let (Some(a),Some(b))=(a,b) else {loader.project.bound_functions[index].pair_unknown_demand=true;return true;};
         if let (Some(ak),Some(bk))=(key(&loader.project,module,&a),key(&loader.project,module,&b)) {
             loader.project.bound_functions[index].pair_demands.insert((ak,bk));
@@ -845,17 +1402,19 @@ impl Specializations {
         let ty=match ty.kind{T::Pointer{inner,..}=>*inner,_=>ty};
         let demands=loader.project.inherent_trait_demands(module,&ty,name,false);
         for (id,key_ty) in demands{self.demand_trait(loader,module,id,key_ty,span);}
-        let Some(receiver_key)=key(&loader.project,module,&ty) else{return;};
+        if key(&loader.project,module,&ty).is_none(){return;}
         let ids=self.patterns.iter().filter_map(|(id,patterns)| {
-            if self.outputs.contains_key(&(*id,receiver_key.clone())){return None;}
+            // Without a selected input application an open mixed trait
+            // cannot be materialized by method name alone.
+            if !loader.project.traits[*id].declaration.input_generics().is_empty(){return None;}
             if !loader.project.traits[*id].declaration.methods.iter().any(|method|method.function.name==name && method.function.params.len()==arity+1){return None;}
             patterns.iter().any(|item|{
                 let (params,capacity)=item.3.pattern_params();
                 let mut args=Bindings::new();
-                item.3.is_open_pattern() && unify(&loader.project,item.0,&item.3.target,module,&ty,params,&mut args) && args.len()==params.len() && capacity_matches(&loader.project,module,&item.3.target,&ty,capacity)
+                item.3.is_open_pattern() && unify(&loader.project,item.0,&item.3.target,module,&ty,params,&mut args) && complete_or_defaulted(&item.3,params,&args) && capacity_matches(&loader.project,module,&item.3.target,&ty,capacity)
             }).then_some(*id)
         }).collect::<Vec<_>>();
-        for id in ids {self.project(loader,module,id,ty.clone(),span);}
+        for id in ids {self.demand_trait(loader,module,id,ty.clone(),span);}
     }
 
     fn discover_method_bound(&mut self,loader:&mut Loader<'_>,module:usize,
@@ -1068,9 +1627,84 @@ impl Specializations {
         }
     }
 
+    fn concrete_projection(&mut self,loader:&mut Loader<'_>,module:usize,base:&Type,member:&str,span:Span)->T {
+        let Some(receiver)=key(&loader.project,module,base) else {
+            loader.diagnostics.push(Diagnostic::error("HUE-R009",
+                format!("associated output '{member}' requires a concrete receiver or a selected trait bound"),span));
+            return T::Error;
+        };
+        // Only traits available under an ordinary name in this scope can
+        // supply an unqualified projection. Aliases resolve to the same ID.
+        let visible=loader.project.modules[module].names.keys().filter_map(|name|
+            match loader.project.lookup(module,&[name.clone()]).ok()?.0 {
+                Target::Trait(id)=>Some(id),_=>None
+            }).collect::<BTreeSet<_>>();
+        let mut candidates:BTreeMap<(usize,Vec<String>),(usize,Vec<Type>)>=BTreeMap::new();
+        let mut undetermined=false;
+        for id in visible {
+            let Some(index)=associated_index(&loader.project,id,member) else{continue;};
+            let patterns=self.patterns.get(&id).cloned().unwrap_or_default();
+            for item in &patterns {
+                let (params,capacity)=item.3.pattern_params();
+                let mut args=Bindings::new();
+                if !unify(&loader.project,item.0,&item.3.target,module,base,params,&mut args)
+                    || !capacity_matches(&loader.project,module,&item.3.target,base,capacity){continue;}
+                // Receiver-derived input substitutions only. A parameter
+                // bound exclusively by a caller input is not inferable from
+                // a bare concrete projection.
+                if !complete_or_defaulted(&item.3,params,&args){
+                    if !loader.project.traits[id].declaration.input_generics().is_empty(){undetermined=true;}
+                    continue;
+                }
+                let Some((_,pattern_inputs))=traits::trait_reference(&item.3.trait_ty) else{continue;};
+                let inputs=pattern_inputs.iter().cloned().map(|ty|rebind_parameters(&mut loader.project,item.0,module,ty,&args)).collect::<Vec<_>>();
+                let Some(application)=Self::application_key(&loader.project,module,id,base,&inputs) else{undetermined=true;continue;};
+                if !self.visible_patterns(loader,module,&application,base,&inputs).contains(&origin(item)){continue;}
+                candidates.entry((id,application.1)).or_insert((index,inputs));
+            }
+        }
+        if undetermined {
+            loader.diagnostics.push(Diagnostic::error("HUE-R009",
+                format!("associated output '{member}' for {receiver} requires a trait bound specifying the caller input arguments"),span));
+            return T::Error;
+        }
+        if candidates.len()==1 {
+            let ((id,_),(index,inputs))=candidates.into_iter().next().unwrap();
+            return self.project_application(loader,module,id,base.clone(),inputs,span).get(index)
+                .map_or(T::Error,|ty|ty.kind.clone());
+        }
+        if candidates.is_empty() {
+            let mut diagnostic=Diagnostic::error("HUE-R009",
+                format!("no in-scope trait witness defines associated output '{member}' for {receiver}"),span);
+            diagnostic.help.push("Import the trait defining this output, or constrain the receiver with its trait bound.".into());
+            loader.diagnostics.push(diagnostic);
+        } else {
+            let mut diagnostic=Diagnostic::error("HUE-R009",
+                format!("ambiguous associated output '{member}' for {receiver}"),span);
+            for ((id,inputs),_) in candidates {
+                let entry=&loader.project.traits[id];
+                diagnostic.related.push(Related{span:entry.span,message:format!("{} defines this output for caller inputs {:?}",loader.project.qualified_trait(id),inputs)});
+            }
+            diagnostic.help.push("Use a receiver bound selecting one trait application and its caller input arguments.".into());
+            loader.diagnostics.push(diagnostic);
+        }
+        T::Error
+    }
+
     fn rewrite(&mut self, loader: &mut Loader<'_>, module: usize, node: Node<'_>) {
         match node {
             Node::Ty(t) => {
+                if let T::Projection(base,member)=&t.kind {
+                    // An actual named enum wins over the associated-witness
+                    // interpretation. Type parameters and traits retain the
+                    // original projection path.
+                    if named_enum(&loader.project,module,base){
+                        t.kind=T::EnumSubset(base.clone(),vec![member.clone()]);
+                    }else{
+                        t.kind=self.concrete_projection(loader,module,base,member,t.span);
+                    }
+                    return;
+                }
                 if let T::Generic(path, args) = &t.kind
                     && let Some((name, trait_path)) = path.split_last()
                     && let [arg] = args.as_slice()
@@ -1086,6 +1720,7 @@ impl Specializations {
                     && let [arg] = call.arguments.as_slice()
                     && call.target.is_none()
                     && let Some(id) = associated(&loader.project, module, &call.trait_path)
+                    && loader.project.traits[id].declaration.input_generics().is_empty()
                 {
                     call.target = key(&loader.project, module, arg);
                     call.arguments = self.project(loader, module, id, arg.clone(), e.span);
@@ -1094,13 +1729,323 @@ impl Specializations {
         }
     }
 
-    fn project(
+    // Input and receiver patterns share one substitution environment.
+    // The caller's concrete input application is chosen before the output
+    // types are evaluated or constrained.
+    fn match_application(
+        loader:&Loader<'_>, source:usize, item:&Impl, ty:&Type, inputs:&[Type]
+    )->Option<Bindings> {
+        let (params,capacity)=item.3.pattern_params();
+        let (_,pattern_inputs)=traits::trait_reference(&item.3.trait_ty)?;
+        if pattern_inputs.len()!=inputs.len(){return None;}
+        let mut args=Bindings::new();
+        if !unify(&loader.project,item.0,&item.3.target,source,ty,params,&mut args)
+            || !pattern_inputs.iter().zip(inputs).all(|(pattern,actual)|
+                unify(&loader.project,item.0,pattern,source,actual,params,&mut args))
+            || !complete_or_defaulted(&item.3,params,&args)
+            || !capacity_matches(&loader.project,source,&item.3.target,ty,capacity) {return None;}
+        Some(args)
+    }
+
+    fn project(&mut self,loader:&mut Loader<'_>,source:usize,id:usize,ty:Type,span:Span)->Vec<Type> {
+        self.project_application(loader,source,id,ty,Vec::new(),span)
+    }
+
+    // Selection is based only on caller inputs, receiver, and the existing
+    // module visibility/explicit use-impl authority, never on output values.
+    fn visible_patterns(&self,loader:&Loader<'_>,source:usize,application:&Application,ty:&Type,inputs:&[Type])->Vec<Origin> {
+        let p=&loader.project;
+        let (id,input_keys,receiver)=application;
+        let mut matched=self.patterns.get(id).into_iter().flatten().filter(|item|
+            Self::match_application(loader,source,item,ty,inputs).is_some()).collect::<Vec<_>>();
+        let mut selected=BTreeSet::new();
+        for (module,_,trait_ty,target) in &loader.impl_uses {
+            if *module!=source || key(p,source,target).as_ref()!=Some(receiver){continue;}
+            let Some((path,args))=traits::trait_reference(trait_ty) else{continue;};
+            let Some((name,provider_path))=path.split_last() else{continue;};
+            if provider_path.is_empty(){continue;}
+            let Ok((Target::Module(provider),_))=p.lookup(source,provider_path) else{continue;};
+            let declared=match p.lookup(source,path) {Ok((Target::Trait(id),_))=>Some(id),_=>None};
+            // Match provider identity using the same visible trait naming
+            // rule as provider_trait. A conflicting name must not select.
+            let provider_traits=self.patterns.iter().filter_map(|(&other,items)| {
+                if !declared.map_or_else(||p.traits[other].declaration.name==*name,|declared|declared==other){return None;}
+                items.iter().any(|item|item.0==provider&&!item.2.is_private()&&p.visible(source,provider,item.2)).then_some(other)
+            }).collect::<BTreeSet<_>>();
+            if provider_traits.len()!=1||!provider_traits.contains(id){continue;}
+            let Some(keys)=p.trait_argument_keys(source,args,input_keys.len(),None) else{continue;};
+            if keys!=*input_keys{continue;}
+            for item in &matched {
+                if item.0==provider&&!item.2.is_private()&&p.visible(source,provider,item.2){selected.insert(origin(item));}
+            }
+        }
+        matched.retain(|item|p.source_implementation_visible(source,item.0,item.2,None,
+            (!selected.is_empty()).then(||selected.contains(&origin(item)))));
+        matched.into_iter().map(origin).collect()
+    }
+
+    fn selected_pattern(&self,loader:&Loader<'_>,source:usize,application:&Application,ty:&Type,inputs:&[Type])->Result<Origin,usize> {
+        let candidates=self.visible_patterns(loader,source,application,ty,inputs);
+        if candidates.len()==1{Ok(candidates[0])}else{Err(candidates.len())}
+    }
+
+    fn project_application(&mut self,loader:&mut Loader<'_>,source:usize,id:usize,ty:Type,inputs:Vec<Type>,span:Span)->Vec<Type> {
+        self.materialize_application(loader,source,id,ty,inputs,span,None)
+    }
+
+    /// Resolve a declaration-authored type, including projections, with
+    /// explicit lexical authority. Concrete projections keep the authoring
+    /// module's trait and implementation scope. A direct bound parameter
+    /// projects from that declared trait's actual selected implementation.
+    fn declaration_type(&mut self,loader:&mut Loader<'_>,owner:usize,module:usize,mut ty:Type,
+        bindings:&Bindings,bounds:&DeclaredBounds)->Type {
+        let mut resolved=bindings.clone();
+        let mut index=0usize;
+        traits::visit_type(&mut ty,&mut |node|if let Node::Ty(t)=node {
+            let T::Projection(base,member)=&t.kind else{return;};
+            let base=base.as_ref().clone();let member=member.clone();let span=t.span;
+            let direct=match &base.kind{
+                T::Named(path) if path.len()==1=>bounds.get(&path[0]).into_iter().flatten().filter(|bound|!copy_bound(bound)).cloned().collect::<Vec<_>>(),
+                _=>Vec::new(),
+            };
+            let actual_base=rebind_parameters(&mut loader.project,owner,module,base,&resolved);
+            let output=if !direct.is_empty(){
+                let mut candidates=BTreeMap::<Application,(usize,Vec<Type>)>::new();
+                for bound in direct {
+                    let Some((path,args))=traits::trait_reference(&bound) else{continue;};
+                    let Ok((Target::Trait(id),_))=loader.project.lookup(owner,path) else{continue;};
+                    let Some(output)=associated_index(&loader.project,id,&member) else{continue;};
+                    let inputs=args.iter().cloned().map(|arg|rebind_parameters(&mut loader.project,owner,module,arg,&resolved)).collect::<Vec<_>>();
+                    if let Some(application)=Self::application_key(&loader.project,module,id,&actual_base,&inputs){candidates.entry(application).or_insert((output,inputs));}
+                }
+                if candidates.len()==1{
+                    let ((id,_,_),(output,inputs))=candidates.into_iter().next().unwrap();
+                    self.project_application(loader,module,id,actual_base,inputs,span).get(output).cloned().unwrap_or(Type{kind:T::Error,span})
+                }else{
+                    let message=if candidates.is_empty(){format!("declared parameter bound does not supply associated output '{member}'")}else{format!("ambiguous associated output '{member}' across declared parameter bounds")};
+                    loader.diagnostics.push(Diagnostic::error("HUE-R009",message,span));Type{kind:T::Error,span}
+                }
+            }else{
+                let base=rebind(&mut loader.project,module,owner,actual_base);
+                let kind=if named_enum(&loader.project,owner,&base){T::EnumSubset(Box::new(base),vec![member])}
+                    else{self.concrete_projection(loader,owner,&base,&member,span)};
+                rebind(&mut loader.project,owner,module,Type{kind,span})
+            };
+            // The result already belongs to the destination module. Preserve
+            // its exact identity while rebinding the enclosing declaration.
+            let marker=format!("<declared projection result {index}>");index+=1;
+            resolved.insert(marker.clone(),output);
+            t.kind=T::Named(vec![marker]);
+        });
+        rebind_parameters(&mut loader.project,owner,module,ty,&resolved)
+    }
+
+    /// Resolve only declared type evidence. Inference never examines or
+    /// evaluates a method body. All instantiated signatures still pass the
+    /// ordinary trait checker, and output defaults retain declaration scope.
+    fn finish_outputs(&mut self,loader:&mut Loader<'_>,id:usize,module:usize,item:&ImplDecl,
+        inputs:&[Type],impl_args:&Bindings,names:&[String],slots:&mut [Option<Type>],
+        defaults:&BTreeSet<usize>,inferred:&BTreeSet<usize>,span:Span) {
+        let owner=loader.project.traits[id].module;
+        let declaration=loader.project.traits[id].declaration.clone();
+        let bounds=parameter_bounds(declaration.input_parameters.iter().chain(&declaration.associated_parameters),&declaration.where_predicates);
+        let mut bindings=declaration.input_generics().iter().cloned().zip(inputs.iter().cloned()).collect::<Bindings>();
+        bindings.insert("Self".into(),item.target.clone());
+        let refresh=|bindings:&mut Bindings,slots:&[Option<Type>]|{
+            for (name,slot) in names.iter().zip(slots){
+                if let Some(ty)=slot{bindings.insert(name.clone(),ty.clone());}
+            }
+        };
+        refresh(&mut bindings,slots);
+        // Resolve a default only after all of its named output dependencies
+        // are available, irrespective of declaration order.
+        let mut remaining=defaults.clone();
+        let resolve_defaults=|this:&mut Self,loader:&mut Loader<'_>,slots:&mut [Option<Type>],
+            bindings:&mut Bindings,remaining:&mut BTreeSet<usize>|{
+            loop {
+                let ready=remaining.iter().copied().filter(|&index|{
+                    let Some(spec)=declaration.associated_parameters.iter().find(|spec|spec.name==names[index])else{return false;};
+                    let Some(mut ty)=spec.default.clone() else{return false;};
+                    let mut missing=false;
+                    traits::visit_type(&mut ty,&mut |node|if let Node::Ty(t)=node {
+                        if let T::Named(path)=&t.kind && let [name]=path.as_slice() && names.contains(name)&&!bindings.contains_key(name){missing=true;}
+                    });
+                    !missing
+                }).collect::<Vec<_>>();
+                if ready.is_empty(){break;}
+                for index in ready {
+                    let default=declaration.associated_parameters.iter().find(|spec|spec.name==names[index]).and_then(|spec|spec.default.clone()).expect("validated default");
+                    let actual=this.declaration_type(loader,owner,module,default,bindings,&bounds);
+                    slots[index]=Some(actual.clone());bindings.insert(names[index].clone(),actual);remaining.remove(&index);
+                }
+            }
+        };
+        resolve_defaults(self,loader,slots,&mut bindings,&mut remaining);
+        if !inferred.is_empty(){
+            let missing=slots.iter().enumerate().filter_map(|(index,slot)|slot.is_none().then_some(index)).collect::<Vec<_>>();
+            let placeholders=missing.iter().map(|index|format!("<associated inference {index}>")).collect::<Vec<_>>();
+            let mut pattern_bindings=bindings.clone();
+            for (&index,name) in missing.iter().zip(&placeholders){
+                pattern_bindings.insert(names[index].clone(),Type{kind:T::Named(vec![name.clone()]),span});
+            }
+            let mut actual_bindings=impl_args.clone();actual_bindings.insert("Self".into(),item.target.clone());
+            let mut evidence=Bindings::new();
+            let mut compatible=true;
+            for method in &declaration.methods {
+                let Some(actual)=item.methods.iter().find(|other|other.function.name==method.function.name) else{continue;};
+                // Method-generic types are not evidence for a concrete output.
+                if !method.function.generics.is_empty()||!actual.function.generics.is_empty(){continue;}
+                let expected=method.function.params.iter().map(|param|param.ty.clone()).chain(method.function.ret.iter().cloned());
+                let actual=actual.function.params.iter().map(|param|param.ty.clone()).chain(actual.function.ret.iter().cloned());
+                for (pattern,ty) in expected.zip(actual){
+                    let mut pattern=rebind_parameters(&mut loader.project,owner,module,pattern,&pattern_bindings);
+                    let mut contains=false;
+                    traits::visit_type(&mut pattern,&mut |node|if let Node::Ty(t)=node {
+                        if let T::Named(path)=&t.kind && let [name]=path.as_slice() && placeholders.contains(name){contains=true;}
+                    });
+                    if !contains{continue;}
+                    let actual=rebind_parameters(&mut loader.project,module,module,ty,&actual_bindings);
+                    if !unify(&loader.project,module,&pattern,module,&actual,&placeholders,&mut evidence){compatible=false;break;}
+                }
+                if !compatible{break;}
+            }
+            if !compatible {
+                loader.diagnostics.push(Diagnostic::error("HUE-R009","conflicting associated output types inferred from implementation method signatures",span));
+                return;
+            }
+            for &index in inferred {
+                let name=format!("<associated inference {index}>");
+                if let Some(actual)=evidence.get(&name).filter(|actual|key(&loader.project,module,actual).is_some()).cloned(){
+                    slots[index]=Some(actual.clone());bindings.insert(names[index].clone(),actual);
+                }else{
+                    loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("cannot infer associated output '{}' from implementation method signatures; specify its type",names[index]),span));
+                }
+            }
+            resolve_defaults(self,loader,slots,&mut bindings,&mut remaining);
+        }
+        for index in remaining {
+            loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("cyclic or unresolved default for associated output '{}'",names[index]),span));
+        }
+    }
+
+    fn register_parameter_checks(&mut self,loader:&mut Loader<'_>,id:usize,module:usize,item:&ImplDecl,
+        inputs:&[Type],names:&[String],outputs:&[Type],span:Span) {
+        let owner=loader.project.traits[id].module;
+        let declaration=loader.project.traits[id].declaration.clone();
+        let mut bindings=declaration.input_generics().iter().cloned().zip(inputs.iter().cloned()).collect::<Bindings>();
+        bindings.extend(names.iter().cloned().zip(outputs.iter().cloned()));
+        bindings.insert("Self".into(),item.target.clone());
+        let bounds=parameter_bounds(declaration.input_parameters.iter().chain(&declaration.associated_parameters),&declaration.where_predicates);
+        let origin=bound_origin(&loader.project,module,id,&item.target,inputs,false);
+        let parameters=declaration.input_parameters.iter().zip(inputs).map(|(spec,actual)|(spec,actual,"caller input"))
+            .chain(declaration.associated_parameters.iter().filter_map(|spec|{
+                let index=names.iter().position(|name|name==&spec.name)?;
+                outputs.get(index).map(|actual|(spec,actual,"associated output"))
+            }));
+        for (spec,output,subject) in parameters {
+            let Some(bound)=spec.bound.as_ref() else{continue;};
+            self.register_bound_check(loader,owner,module,output,bound,&bindings,&bounds,format!("{subject} '{}'",spec.name),origin.clone(),span);
+        }
+        for predicate in &declaration.where_predicates{
+            let subject=self.declaration_type(loader,owner,module,predicate.subject.clone(),&bindings,&bounds);
+            self.register_bound_check(loader,owner,module,&subject,&predicate.bound,&bindings,&bounds,"trait where predicate".into(),origin.clone(),span);
+        }
+    }
+
+    fn register_bound_check(&mut self,loader:&mut Loader<'_>,owner:usize,module:usize,subject:&Type,bound:&Type,
+        bindings:&Bindings,bounds:&DeclaredBounds,name:String,origin:Option<BoundOrigin>,span:Span) {
+        if copy_bound(bound) {
+            loader.project.associated_copy_checks.push((module,subject.clone(),name,span));
+            return;
+        }
+        let Some((path,args))=traits::trait_reference(bound) else{return;};
+        let Ok((Target::Trait(trait_id),_))=loader.project.lookup(owner,path) else{return;};
+        if args.len()!=loader.project.traits[trait_id].declaration.input_generics().len(){return;}
+        let input_types=args.iter().cloned().map(|ty|self.declaration_type(loader,owner,module,ty,bindings,bounds)).collect::<Vec<_>>();
+        let Some(application)=Self::application_key(&loader.project,module,trait_id,subject,&input_types) else{
+            loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("{name} bound requires supported concrete types"),span));return;
+        };
+        let mut constraints=Vec::new();
+        if matches!(&bound.kind,T::AssociatedRef{..}) {
+            let Ok(assigned)=declared_output_arguments(&loader.project,trait_id,bound) else{return;};
+            for (index,ty) in assigned.into_iter().enumerate() {
+                let Some(ty)=ty else{continue;};
+                let actual=self.declaration_type(loader,owner,module,ty,bindings,bounds);
+                if let Some(key)=key(&loader.project,module,&actual){constraints.push((index,key));}
+                else{loader.diagnostics.push(Diagnostic::error("HUE-R009","associated output bound constraint requires a supported concrete type",span));}
+            }
+        }
+        loader.project.associated_trait_checks.push(OutputTraitCheck{module,trait_id,receiver:application.2,inputs:application.1,constraints,name,span,origin});
+        self.demand_application(loader,module,trait_id,subject.clone(),input_types,span);
+    }
+
+    fn register_impl_checks(&mut self,loader:&mut Loader<'_>,module:usize,item:&ImplDecl,bindings:&Bindings,span:Span){
+        if item.generic_parameters.iter().all(|param|param.bound.is_none())&&item.where_predicates.is_empty(){return;}
+        let mut bindings=bindings.clone();bindings.insert("Self".into(),item.target.clone());
+        let bounds=parameter_bounds(item.generic_parameters.iter(),&item.where_predicates);
+        let origin=(||{
+            let (path,args)=traits::trait_reference(&item.trait_ty)?;
+            let (Target::Trait(id),_)=loader.project.lookup(module,path).ok()? else{return None;};
+            let inputs=args.get(..loader.project.traits[id].declaration.input_generics().len())?;
+            bound_origin(&loader.project,module,id,&item.target,inputs,true)
+        })();
+        if origin.is_none(){
+            loader.diagnostics.push(Diagnostic::error("HUE-R009","implementation constraints need a concrete originating witness",span));return;
+        }
+        for parameter in &item.generic_parameters {
+            if let Some(bound)=&parameter.bound {
+                if let Some(subject)=bindings.get(&parameter.name){
+                    self.register_bound_check(loader,module,module,subject,bound,&bindings,&bounds,format!("implementation parameter '{}'",parameter.name),origin.clone(),span);
+                }else{
+                    loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("implementation parameter '{}' has no concrete type",parameter.name),span));
+                }
+            }
+        }
+        for predicate in &item.where_predicates{
+            let subject=self.declaration_type(loader,module,module,predicate.subject.clone(),&bindings,&bounds);
+            self.register_bound_check(loader,module,module,&subject,&predicate.bound,&bindings,&bounds,"implementation where predicate".into(),origin.clone(),span);
+        }
+    }
+
+    fn fill_impl_defaults(&self,loader:&mut Loader<'_>,module:usize,item:&ImplDecl,args:&mut Bindings,span:Span)->bool {
+        let mut bindings=args.clone();
+        bindings.insert("Self".into(),item.target.clone());
+        let mut remaining=item.generic_parameters.iter().filter(|param|!args.contains_key(&param.name)).collect::<Vec<_>>();
+        loop {
+            let ready=remaining.iter().filter_map(|param|{
+                let mut default=param.default.clone()?;
+                let mut missing=false;
+                traits::visit_type(&mut default,&mut |node|if let Node::Ty(t)=node{
+                    if let T::Named(path)=&t.kind && let [name]=path.as_slice() &&
+                        item.generic_parameters.iter().any(|other|other.name==*name)&&!bindings.contains_key(name){missing=true;}
+                });
+                (!missing).then_some((param.name.clone(),default))
+            }).collect::<Vec<_>>();
+            if ready.is_empty(){break;}
+            for (name,default) in ready {
+                let actual=rebind_parameters(&mut loader.project,module,module,default,&bindings);
+                if key(&loader.project,module,&actual).is_none(){
+                    loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("implementation parameter '{name}' default needs a supported concrete type"),span));return false;
+                }
+                bindings.insert(name.clone(),actual.clone());args.insert(name.clone(),actual);
+                remaining.retain(|param|param.name!=name);
+            }
+        }
+        if !remaining.is_empty(){
+            loader.diagnostics.push(Diagnostic::error("HUE-R009","cyclic or unresolved implementation parameter default",span));return false;
+        }
+        true
+    }
+
+    fn materialize_application(
         &mut self,
         loader: &mut Loader<'_>,
         source: usize,
         id: usize,
         ty: Type,
+        inputs: Vec<Type>,
         span: Span,
+        forced:Option<Origin>,
     ) -> Vec<Type> {
         let mut ty = rebind(&mut loader.project, source, source, ty);
         let error = Type {
@@ -1110,6 +2055,16 @@ impl Specializations {
         let name = loader.project.traits[id].declaration.name.clone();
         let names=loader.project.traits[id].declaration.associated_names().cloned().collect::<Vec<_>>();
         let errors=|| vec![error.clone();names.len()];
+        let input_names=loader.project.traits[id].declaration.input_generics().to_vec();
+        let inputs=inputs.into_iter().map(|ty|rebind(&mut loader.project,source,source,ty)).collect::<Vec<_>>();
+        if inputs.len()!=input_names.len() {
+            loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("trait {name} needs {} caller input arguments; constrain the receiver with its trait application",input_names.len()),span));
+            return errors();
+        }
+        let Some(input_keys)=inputs.iter().map(|ty|key(&loader.project,source,ty)).collect::<Option<Vec<_>>>() else {
+            loader.diagnostics.push(Diagnostic::error("HUE-R009","associated witness needs concrete caller input types",span));
+            return errors();
+        };
         let mut nodes = 0;
         traits::visit_type(&mut ty, &mut |_| nodes += 1);
         if nodes > 512 {
@@ -1128,11 +2083,21 @@ impl Specializations {
             ));
             return errors();
         };
-        let k = (id, receiver.clone());
-        if let Some((owner, output)) = self.outputs.get(&k) {
+        let application = (id, input_keys.clone(), receiver.clone());
+        let witness=match forced.map(Ok).unwrap_or_else(||self.selected_pattern(loader,source,&application,&ty,&inputs)) {
+            Ok(witness)=>Some(witness),
+            Err(0)=>None,
+            Err(_)=>{
+                loader.diagnostics.push(Diagnostic::error("HUE-R009",format!("ambiguous or overlapping implementations of {name} for {receiver}; select one with use impl"),span));
+                return errors();
+            }
+        };
+        if let Some(witness)=witness {
+            let k=(application.clone(),witness);
+            if let Some((owner, output)) = self.outputs.get(&k) {
             return output.iter().cloned().map(|ty| rebind(&mut loader.project,*owner,source,ty)).collect();
-        }
-        if self.pending.len() >= 32 || self.outputs.len() >= 1024 || self.pending.contains(&k) {
+            }
+            if self.pending.len() >= 32 || self.outputs.len() >= 1024 || self.pending.contains(&k) {
             loader.diagnostics.push(Diagnostic::error(
                 "HUE-R009",
                 format!(
@@ -1140,29 +2105,17 @@ impl Specializations {
                 ),
                 span,
             ));
-            return errors();
+                return errors();
+            }
         }
         let mut matches = self
             .patterns
             .get(&id)
             .into_iter()
             .flatten()
-            .filter_map(|item| {
-                let (params, capacity) = item.3.pattern_params();
-                let mut args = Bindings::new();
-                (unify(
-                    &loader.project,
-                    item.0,
-                    &item.3.target,
-                    source,
-                    &ty,
-                    params,
-                    &mut args,
-                ) && args.len() == params.len() && capacity_matches(&loader.project,source,&item.3.target,&ty,capacity))
-                .then_some((item, args))
-            });
+            .filter(|item|Some(origin(item))==witness)
+            .filter_map(|item| Self::match_application(loader,source,item,&ty,&inputs).map(|args|(item,args)));
         let Some((item, mut args)) = matches.next() else {
-            self.outputs.insert(k, (source, errors()));
             let mut diagnostic = Diagnostic::error(
                 "HUE-R009",
                 format!("no implementation of {name} for {receiver}"),
@@ -1201,14 +2154,13 @@ impl Specializations {
             ));
             return errors();
         }
+        let k=(application,origin(item));
         let (module, decl_span, visibility, mut item) = item.clone();
         let capacity = item.pattern_params().1.map(str::to_owned);
         let def = item.associated.take();
         item.plain_generics.clear();
         item.plain_capacity=None;
-        let T::Named(path) = item.trait_ty.kind.clone() else {
-            unreachable!()
-        };
+        let path=traits::trait_reference(&item.trait_ty).expect("validated trait application").0.to_vec();
         let extent=capacity.as_deref().and_then(|name|bound_extent(&loader.project,source,&item.target,&ty,name).map(|n|(name,n)));
         let mut target_shape=item.target.clone();let mut direct_capacity=false;let mut array_capacity=false;
         traits::visit_type(&mut target_shape,&mut |node| if let Node::Ty(t)=node {
@@ -1246,9 +2198,19 @@ impl Specializations {
             *value = rebind(&mut loader.project, source, module, value.clone());
         }
         item.target = rebind(&mut loader.project, source, module, ty);
+        if !self.fill_impl_defaults(loader,module,&item,&mut args,span){
+            self.pending.remove(&k);self.outputs.insert(k,(module,errors()));return errors();
+        }
+        let applied_inputs=inputs.into_iter().map(|ty|rebind(&mut loader.project,source,module,ty)).collect::<Vec<_>>();
+        // A declaration input name is usable in outputs unless an explicit
+        // implementation parameter already binds that spelling.
+        for (name,ty) in input_names.iter().cloned().zip(applied_inputs.iter().cloned()) {
+            args.entry(name).or_insert(ty);
+        }
         let mut values=def.into_iter().flat_map(|d|d.into_values()).collect::<BTreeMap<_,_>>();
-        let mut outputs=Vec::with_capacity(names.len());
-        for member in &names {
+        let mut slots=Vec::with_capacity(names.len());
+        let mut defaults=BTreeSet::new();let mut inferred=BTreeSet::new();
+        for (index,member) in names.iter().enumerate() {
             let mut substitute = |ty: &mut Type, field: Option<&str>, output_name: &str| {
                 let mark = self.layout_path.len();
                 if let Some(field) = field {
@@ -1287,14 +2249,19 @@ impl Specializations {
             let output=match values.remove(member).expect("validated associated type set") {
             AssociatedValue::Type(mut value) => {
                 substitute(&mut value, None, member);
-                value
+                Some(value)
             }
+            AssociatedValue::Default=>{defaults.insert(index);None}
+            AssociatedValue::Infer=>{inferred.insert(index);None}
             AssociatedValue::CLayout(mut fields) => {
                 for f in &mut fields {
                     substitute(&mut f.ty, Some(&f.name), member);
                 }
                 let index = loader.project.records.len();
-                let signature = if names.len()==1 {format!("{}:{receiver}", loader.project.qualified_trait(id))} else {format!("{}:{receiver}:{member}",loader.project.qualified_trait(id))};
+                let mut signature = if input_keys.is_empty() {
+                    if names.len()==1 {format!("{}:{receiver}", loader.project.qualified_trait(id))} else {format!("{}:{receiver}:{member}",loader.project.qualified_trait(id))}
+                } else {format!("{}:{input_keys:?}:{receiver}:{member}",loader.project.qualified_trait(id))};
+                if !visibility.is_private(){signature.push_str(&format!(":provider:{}",loader.project.qualified_module(module)));}
                 let hash = blake3::hash(signature.as_bytes()).to_hex();
                 let tag = format!("HueLayout_{}", &hash[..24]);
                 loader.project.records.push(RecordEntry {
@@ -1311,22 +2278,32 @@ impl Specializations {
                         fields,
                     },
                 });
-                Type {
+                Some(Type {
                     kind: T::Named(vec![bind_record(&mut loader.project, module, index)]),
                     span: decl_span,
-                }
+                })
             }
         };
-            outputs.push(output);
+            slots.push(output);
         }
+        if !defaults.is_empty()||!inferred.is_empty(){
+            self.finish_outputs(loader,id,module,&item,&applied_inputs,&args,&names,&mut slots,&defaults,&inferred,span);
+        }
+        let outputs=slots.into_iter().map(|slot|slot.unwrap_or_else(||error.clone())).collect::<Vec<_>>();
         if loader.diagnostics.len() != initial_errors {
             self.pending.remove(&k);
             self.outputs.insert(k, (module, errors()));
             return errors();
         }
         self.outputs.insert(k.clone(), (module, outputs.clone()));
-        if !names.is_empty(){item.trait_ty.kind = T::Generic(path, outputs.clone());}
+        self.register_parameter_checks(loader,id,module,&item,&applied_inputs,&names,&outputs,span);
+        if !names.is_empty(){
+            let mut full=applied_inputs;
+            full.extend(outputs.iter().cloned());
+            item.trait_ty.kind = T::Generic(path, full);
+        }
         args.extend(names.iter().cloned().zip(outputs.iter().cloned()));
+        self.register_impl_checks(loader,module,&item,&args,span);
         // A method may project unrelated values outside its associated layout.
         let enclosing_path = std::mem::take(&mut self.layout_path);
         for method in &mut item.methods {

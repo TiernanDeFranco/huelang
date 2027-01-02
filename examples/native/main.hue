@@ -9,7 +9,7 @@ fn main() -> i32 {
     *second += 3;
     #[assert(*first == 15)];
 
-    let offset = #offset[];
+    let offset = #offset();
     let reading = get(&readings, offset);
     if reading == read_i32(&*first) {
         return 0;

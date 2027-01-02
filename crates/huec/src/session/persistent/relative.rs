@@ -97,6 +97,7 @@ impl Relative {
             | E::Deref(v)
             | E::Neg(v)
             | E::IntCast(v)
+        | E::EnumRetype(v)
             | E::Not(v)
             | E::Len(v)
             | E::Inner(v)

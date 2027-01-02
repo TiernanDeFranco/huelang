@@ -49,6 +49,7 @@ impl Lower<'_> {
         let mut first_error = None;
         let module = self.proof_scope_module();
         for (tag, &variant) in self.project.enum_records[&parent].iter().enumerate() {
+            if !record.allows_enum_tag(tag){continue;}
             let entry = &self.project.records[variant];
             if !self.project.visible(module, entry.module, entry.visibility) {
                 continue;
@@ -69,6 +70,11 @@ impl Lower<'_> {
                 error_expr(span)
             });
         };
+        if record.enum_subset().is_some() && enum_ty.needs_drop()
+            && (parent_borrow.is_some() || cases.iter().any(|case|case.borrowed)){
+            self.error("HUE-T005","Owning enum subsets support consuming by-value variant methods only; narrow to an exact variant before borrowing",span);
+            return Some(error_expr(span));
+        }
         if parent_borrow == Some(true) {
             self.error(
                 "HUE-T005",
@@ -157,7 +163,7 @@ impl Lower<'_> {
         );
         self.emit(I::Live(subject, Some(value)), span);
         let join = self.block();
-        let total = cases.len() == variants.len();
+        let total = cases.len() == (0..variants.len()).filter(|&tag|record.allows_enum_tag(tag)).count();
         let destinations: Vec<_> = cases.iter().map(|_| self.block()).collect();
         for (index, case) in cases.iter().enumerate() {
             let yes = destinations[index];

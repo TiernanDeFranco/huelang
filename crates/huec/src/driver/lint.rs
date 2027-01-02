@@ -637,6 +637,7 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
         | E::Deref(value)
         | E::Neg(value)
         | E::IntCast(value)
+        | E::EnumRetype(value)
         | E::Not(value)
         | E::Len(value)
         | E::DataCapacity(value)
@@ -729,7 +730,7 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
         E::Int(_)
         | E::Bool(_)
         | E::Char(_)
-        | E::Text(_) | E::AssetBytes(_)
+        | E::Text(_) | E::AssetBytes(_) | E::GpuKernelArtifact(_)
         | E::Unit
         | E::None
         | E::Local(_)

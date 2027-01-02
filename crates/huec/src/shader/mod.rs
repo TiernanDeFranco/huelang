@@ -1,6 +1,7 @@
 //! Compile an imported .huesl module into typed Hue data at module discovery.
 //! Recheck the import graph on every load. Cache only validated shader programs.
 mod compute;
+pub(crate) mod hue_map_ir;
 mod compact_builtin;
 mod constants;
 mod draw;
@@ -327,7 +328,10 @@ struct Stages {
 }
 
 fn checked(module: &Module, source: &Source) -> Result<ModuleInfo, ShaderError> {
-    let caps = Capabilities::IMMEDIATES
+    checked_profile(module, source, Capabilities::empty())
+}
+fn checked_profile(module: &Module, source: &Source, typed_caps: Capabilities) -> Result<ModuleInfo, ShaderError> {
+    let caps = typed_caps | Capabilities::IMMEDIATES
         | Capabilities::MESH_SHADER
         | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
         | Capabilities::BUFFER_BINDING_ARRAY

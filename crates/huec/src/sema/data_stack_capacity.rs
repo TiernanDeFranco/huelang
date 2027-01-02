@@ -231,7 +231,7 @@ fn statement(stmt:&Stmt,name:&str)->Option<usize>{
 }
 fn expression(expr:&Expr,name:&str)->Option<usize>{
     match &expr.kind{
-        E::Int(_)|E::Float{..}|E::Char(_)|E::Text(_)|E::AssetBytes { .. }|E::Bool(_)|E::None|E::Unit|E::Layout(..)|E::FieldsOf(_)|E::TraitMethodPath(_)=>Some(0),
+        E::Int(_)|E::Float{..}|E::Char(_)|E::Text(_)|E::AssetBytes { .. }|E::GpuKernelArtifact { .. }|E::Bool(_)|E::None|E::Unit|E::Layout(..)|E::FieldsOf(_)|E::TraitMethodPath(_)=>Some(0),
         E::Path(_)=>if direct(expr,name){None}else{Some(0)},
         E::Tuple(values)|E::Array(values)|E::HeapArray(values)=>expressions(values,name),
         E::Record(_,fields)=>expressions(fields.iter().map(|f|&f.value),name),

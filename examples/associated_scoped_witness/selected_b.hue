@@ -1,0 +1,10 @@
+use protocol::{Graph,forward,get16};
+use model::Counter;
+use a as A;
+use b as B;
+use impl B::Graph<u32>[Node=u16] for Counter;
+pub fn selected(counter:&Counter)->u16 {
+    let x:Counter[Node]=forward(counter);
+    let y=get16(counter);
+    if x==29 && y==29 {29}else{0}
+}

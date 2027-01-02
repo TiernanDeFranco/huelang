@@ -1,0 +1,76 @@
+// All original variants carry data, matching existing owning-enum
+// by-value boundary support. The parent layout and tag are unchanged.
+struct Metadata { code:i32, other:i32 }
+enum Choice {
+    Left { value:@i32, meta:Metadata },
+    Middle(i32),
+    Right(@i32),
+    Spare(@i32),
+}
+type Active=Choice[Left,Right];
+
+impl Choice::Left {
+    fn consume(self)->i32 { *self.value }
+}
+impl Choice::Right {
+    fn consume(self)->i32 { *self.0 }
+}
+fn narrow(value:Choice)->Active req:[value is Choice::Left || value is Choice::Right] {
+    value
+}
+fn narrower(value:Choice[Spare,Right,Left])->Active
+    req:[value is Choice::Left || value is Choice::Right]
+{
+    value
+}
+fn widen(value:Active)->Choice {value}
+fn same(value:Choice[Right,Left])->Active {value}
+fn maybe(value:Choice)->Option<Active> {
+    if value is Choice::Left || value is Choice::Right {
+        let selected:Active=value;
+        return selected;
+    }
+    None
+}
+fn read(value:Active)->i32 {
+    match value {
+        // Existing single-owner product extraction reads Copy fields first.
+        Choice::Left {meta,value} => if meta.code==7 {*value}else{0},
+        Choice::Right(p) => *p,
+    }
+}
+fn invoke(value:Active)->i32 {value.consume()}
+fn read_parent(value:Choice)->i32 {
+    if value is Choice::Left {let active:Choice::Left=value;return *active.value;}
+    if value is Choice::Right {let active:Choice::Right=value;return *active.0;}
+    0
+}
+@fn make(flag:bool,n:i32)->Option<Choice>{
+    let p=try_alloc@(n);
+    if p==None{return None;}
+    let stored:Choice=if flag {Choice::Left{value:p.inner(),meta:Metadata{code:7,other:9}}}else{Choice::Right(p.inner())};
+    stored
+}
+@fn main()->i32{
+    let first=make@(true,13);if first==None{return 11;}
+    let value=first.inner();
+    if value is Choice::Left || value is Choice::Right{
+        let chosen=narrow(value);
+        if read(same(chosen))!=13{return 1;}
+    }else{return 2;}
+    let second=make@(false,42);if second==None{return 12;}
+    let v=second.inner();
+    let refined=maybe(v);if refined==None{return 3;}
+    if invoke(refined.inner())!=42{return 4;}
+    let third=try_alloc@(17);if third==None{return 13;}
+    let wider:Choice[Spare,Right,Left]=Choice::Right(third.inner());
+    if wider is Choice::Left || wider is Choice::Right {
+        let selected=narrower(wider);
+        if read_parent(widen(selected))!=17{return 5;}
+    }else{return 6;}
+    let fourth=try_alloc@(31);if fourth==None{return 14;}
+    let spare:Choice=Choice::Spare(fourth.inner());
+    let absent=maybe(spare);if absent!=None{return 7;}
+    #[assert(size_of::<Choice>()==size_of::<Active>())];
+    0
+}

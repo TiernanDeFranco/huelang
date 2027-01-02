@@ -1,0 +1,6 @@
+//! Stable noncryptographic hashing. Use std::crypto for cryptographic digests,
+//! authentication and adversarial input. Neither FNV nor Murmur is keyed
+//! collision resistance. Typed key policies do not hash record padding.
+pub use std::collections::key::{MapKey,hash,combine_hash};
+pub use self::fnv::{Fnv1a64,fnv1a64};
+pub use self::murmur::{Murmur3_32,murmur3_32,murmur3_32_seeded,murmur3_32_word,murmur3_32_words};

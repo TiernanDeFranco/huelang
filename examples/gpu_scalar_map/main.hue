@@ -1,0 +1,103 @@
+use std::gpu;
+use pkg::algorithms;
+use std::simd::Simd;
+
+fn signed_negate(value:i32,index:u32)->i32 {
+    if value>-2147483648{return -value;}
+    value
+}
+fn signed_index(value:i32,index:u32)->i32 {
+    if index<2147483648{return i32(index);}
+    value
+}
+
+@fn signed_maps()->i32 {
+    let mut status:i32=0;
+    let kernel=#gpu::prepare_fn[algorithms::signed_step,7,8,&mut status];
+    if kernel.is_null(){return 1;}
+    let input:[i32;8]=[-2147483648,2147483646,2147483647,-32,0,1,-1,123456789];
+    let mut output:[i32;8]=[0,0,0,0,0,0,0,0];
+    for repeat in 0..3 {
+        status=gpu::map(kernel,&input,&mut output);
+        if status!=gpu::ok(){gpu::close(kernel);return 2;}
+        for i in 0..8 {
+            if output[i]!=algorithms::signed_step(input[i],u32(i)){gpu::close(kernel);return 3;}
+        }
+    }
+    // Valid u32 slices cannot be dispatched through a prepared i32 kernel.
+    // The kind error must precede any output modification (including count 0).
+    let input_u:[u32;8]=[0,1,2,3,4,5,6,7];
+    let mut output_u:[u32;8]=[123,123,123,123,123,123,123,123];
+    status=gpu::map(kernel,&input_u,&mut output_u);
+    if status!=gpu::invalid_argument(){gpu::close(kernel);return 4;}
+    for i in 0..8{
+        if output_u[i]!=123{gpu::close(kernel);return 5;}
+    }
+    gpu::close(kernel);
+    let neg=#gpu::prepare_fn[signed_negate,7,8,&mut status];
+    if neg.is_null(){return 6;}
+    status=gpu::map(neg,&input,&mut output);
+    gpu::close(neg);
+    if status!=gpu::ok(){return 7;}
+    for i in 0..8{if output[i]!=signed_negate(input[i],u32(i)){return 8;}}
+    let idx=#gpu::prepare_fn[signed_index,8,&mut status];
+    if idx.is_null(){return 9;}
+    status=gpu::map(idx,&input,&mut output);
+    gpu::close(idx);
+    if status!=gpu::ok(){return 10;}
+    for i in 0..8{if output[i]!=signed_index(input[i],u32(i)){return 11;}}
+    0
+}
+
+#[target(MacOS)]
+fn float_scale(value:f32,index:u32)->f32 {
+    if value<0.0{return value * -0.5;}
+    value+1.0
+}
+#[target(MacOS)]
+fn float_no_contract(value:f32,index:u32)->f32 {
+    // Exactly 1 - 2^-23, represented by IEEE binary32 0x3f7ffffe.
+    value * 0.99999988079071044921875 - 1.0
+}
+#[target(MacOS)]
+@fn floating_maps()->i32 {
+    let mut status:i32=0;
+    let kernel=#gpu::prepare_fn[float_scale,7,8,&mut status];
+    if kernel.is_null(){return 12;}
+    let input:[f32;8]=[-64.0,-1.5,0.0,0.5,2.0,4.25,32.0,-4096.0];
+    let mut output:[f32;8]=[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0];
+    status=gpu::map(kernel,&input,&mut output);
+    if status!=gpu::ok(){gpu::close(kernel);return 13;}
+    for i in 0..8{
+        if output[i]!=float_scale(input[i],u32(i)){gpu::close(kernel);return 14;}
+    }
+    let input_i:[i32;2]=[1,-1];
+    let mut output_i:[i32;2]=[123,123];
+    status=gpu::map(kernel,&input_i,&mut output_i);
+    gpu::close(kernel);
+    if status!=gpu::invalid_argument(){return 15;}
+    if output_i[0]!=123||output_i[1]!=123{return 16;}
+    let contraction=#gpu::prepare_fn[float_no_contract,7,1,&mut status];
+    if contraction.is_null(){return 17;}
+    let raw:Simd<u32;1>=Simd::from_array([1065353217]); // 0x3f800001
+    let floats:Simd<f32;1>=Simd::from_bits(raw);
+    let a:[f32;1]=Simd::to_array(floats);
+    let mut rounded:[f32;1]=[13.0];
+    status=gpu::map(contraction,&a,&mut rounded);
+    gpu::close(contraction);
+    if status!=gpu::ok(){return 18;}
+    let rounded_v:Simd<f32;1>=Simd::from_array(rounded);
+    let rounded_bits:Simd<u32;1>=Simd::to_bits(rounded_v);
+    // Exact oracle: (1+2^-23)(1-2^-23)=1-2^-46.
+    // Rounded multiply produces 1, then subtract produces +0 (0x00000000).
+    // A fused multiply-add produces -2^-46 (0xa8800000) and must fail here.
+    if Simd::extract(rounded_bits,0)!=0{return 19;}
+    0
+}
+
+@fn main()->i32 {
+    let status=signed_maps@();
+    if status!=0{return status;}
+    #if target_os("macos") { floating_maps@() }
+    #else { 0 }
+}

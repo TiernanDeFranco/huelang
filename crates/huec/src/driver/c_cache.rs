@@ -262,6 +262,31 @@ impl ObjectCache {
         Ok(())
     }
 
+    #[cfg(windows)]
+    pub(super) fn verify_compiler(&self,driver:&Path,jobs:usize)->io::Result<()> {
+        if compiler_fingerprint(driver,jobs)?!=self.compiler{return Err(io::Error::other("hermetic bundled compiler changed during build"));}Ok(())
+    }
+    #[cfg(windows)]
+    pub(super) fn fast_key(&self,namespace:&[u8;32],command:&std::process::Command)->String{
+        let mut h=blake3::Hasher::new();h.update(b"Hue closed C object reference v3\0");h.update(self.target);h.update(&self.compiler);h.update(namespace);
+        for x in std::iter::once(command.get_program()).chain(command.get_args()){let b=x.as_encoded_bytes();h.update(&(b.len() as u64).to_le_bytes());h.update(b);}
+        let env:BTreeMap<_,_>=command.get_envs().collect();for (k,v) in env{let b=k.as_encoded_bytes();h.update(&(b.len() as u64).to_le_bytes());h.update(b);h.update(&[u8::from(v.is_some())]);if let Some(v)=v{let b=v.as_encoded_bytes();h.update(&(b.len() as u64).to_le_bytes());h.update(b);}}
+        h.finalize().to_hex().to_string()
+    }
+    #[cfg(windows)]
+    pub(super) fn restore_fast(&self,fast:&str,output:&Path)->io::Result<bool>{
+        let _lock=self.lock(true)?;let p=self.root.join(format!("{fast}.cref"));let meta=match plain_metadata(&p){Ok(m) if m.is_file()=>m,Ok(_)=>return Ok(false),Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(false),Err(e)=>return Err(e)};
+        if meta.len()!=96{return Ok(false)}let mut b=[0u8;96];if File::open(&p)?.read_exact(&mut b).is_err(){return Ok(false)}let mut h=blake3::Hasher::new();h.update(fast.as_bytes());h.update(&b[32..]);if h.finalize().as_bytes()!=&b[..32]||!b[32..].iter().all(u8::is_ascii_hexdigit){return Ok(false)}
+        self.checked(std::str::from_utf8(&b[32..]).map_err(io::Error::other)?,Some(output))
+    }
+    #[cfg(windows)]
+    pub(super) fn store_fast(&self,fast:&str,key:&str)->io::Result<()>{
+        let _lock=self.lock(false)?;if !self.checked(key,None)?{return Ok(())}let p=self.root.join(format!("{fast}.cref"));let mut h=blake3::Hasher::new();h.update(fast.as_bytes());h.update(key.as_bytes());let mut bytes=Vec::with_capacity(96);bytes.extend_from_slice(h.finalize().as_bytes());bytes.extend_from_slice(key.as_bytes());
+        if let Ok(m)=plain_metadata(&p){if !m.is_file(){return Err(io::Error::other("invalid hermetic cache reference"))}if m.len()==96&&fs::read(&p)?==bytes{return Ok(())}fs::remove_file(&p)?;}
+        let mut entries=Vec::new();for e in fs::read_dir(&self.root)?{let e=e?;let name=e.file_name();if name.to_str().and_then(|x|x.strip_suffix(".cref")).is_some_and(|k|k.len()==64&&k.bytes().all(|c|c.is_ascii_hexdigit())){let m=plain_metadata(&e.path())?;if m.is_file(){entries.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH),e.path()));}}}
+        entries.sort();while entries.len()>=2048{let (_,p)=entries.remove(0);fs::remove_file(p)?;}
+        let stage=self.root.join(cache_stage::name(fast,std::process::id(),SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos()));let mut f=OpenOptions::new().write(true).create_new(true).open(&stage)?;let result=f.write_all(&bytes).and_then(|()|f.sync_all());drop(f);let result=result.and_then(|()|fs::rename(&stage,&p));if result.is_err(){let _=fs::remove_file(&stage);}result
+    }
     fn path(&self, key: &str) -> PathBuf {
         self.root.join(format!("{key}.cobj"))
     }

@@ -1,0 +1,246 @@
+use hue::{Session,Settings,ir::{ExprKind,InstrKind},ShaderBackend,target::SourceOs};
+use std::{fs,path::{Path,PathBuf},process::Command,sync::atomic::{AtomicUsize,Ordering}};
+
+struct Scratch(PathBuf);
+impl Scratch{fn new()->Self{static N:AtomicUsize=AtomicUsize::new(0);let p=std::env::temp_dir().join(format!("hue-typed-gpu-{}-{}",std::process::id(),N.fetch_add(1,Ordering::Relaxed)));fs::create_dir(&p).unwrap();Self(p)}}
+impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+const PREFIX:&str="use std::gpu;\n";
+const MAIN:&str="@fn main()->i32{let mut s:i32=0;let k=#gpu::prepare_fn[kernel,8,&mut s];if k.is_null(){return 1;}gpu::close(k);0}";
+fn check(session:&mut Session,p:&Path,body:&str)->hue::Check{
+    fs::write(p,body).unwrap();session.check(p,Settings::default())
+}
+fn vulkan_session()->Session{
+    let mut s=Session::default();s.set_source_os(SourceOs::Linux);s.set_shader_backend(ShaderBackend::Vulkan);s
+}
+fn artifact_bytes(c:&hue::Check)->Vec<u8>{
+    assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
+    fn visit(e:&hue::ir::Expr,bytes:&mut Vec<Vec<u8>>){
+        match &e.kind{
+            ExprKind::AssetBytes(b)=>bytes.push(b.to_vec()),
+            ExprKind::Call(_,values,..)=>{for v in values{visit(v,bytes);}},
+            _=>{}
+        }
+    }
+    let mut bytes=Vec::new();
+    for b in c.functions.iter().flat_map(|f|&f.blocks){
+        for i in &b.instructions{
+            if let InstrKind::Live(_,Some(e))|InstrKind::Eval(e)=&i.kind{
+                visit(e,&mut bytes);
+            }
+        }
+        if let hue::ir::Terminator::Return(e)=&b.end{visit(e,&mut bytes);}
+    }
+    assert_eq!(bytes.len(),1,"expected one immutable GPU artifact");
+    bytes.into_iter().next().unwrap()
+}
+fn artifact(c:&hue::Check)->Vec<u8>{
+    let b=artifact_bytes(c);
+    assert!(b.len()>=36);
+    assert_eq!(&b[..4],b"HGM1");
+    assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize,b.len()-16);
+    assert_eq!(&b[16..20],&0x07230203u32.to_le_bytes());
+    b
+}
+#[test]
+fn typed_artifact_edit_rebind_and_target_invalidate() {
+    let f=Scratch::new();let p=f.0.join("main.hue");let mut s=vulkan_session();
+    let source=|constant|format!("{PREFIX}fn kernel(value:u32,index:u32)->u32{{value.wrapping_add({constant})}}\n{MAIN}");
+    let original=artifact(&check(&mut s,&p,&source(1)));
+    assert_eq!(artifact(&check(&mut s,&p,&source(1))),original);
+    let edited=artifact(&check(&mut s,&p,&source(17)));
+    assert_ne!(edited,original,"ordinary dormant CPU kernel edit must change GPU artifact");
+    assert_eq!(artifact(&check(&mut s,&p,&source(1))),original);
+    // No DXC invocation is needed to reject this not-yet-supported typed path.
+    s.set_source_os(SourceOs::Windows);s.set_shader_backend(ShaderBackend::D3d12{dxc:f.0.join("absent-dxc")});
+    let bad=check(&mut s,&p,&source(1));
+    assert!(bad.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("not this target/backend")),"{:#?}",bad.diagnostics);
+    s.set_source_os(SourceOs::Linux);s.set_shader_backend(ShaderBackend::Vulkan);
+    assert_eq!(artifact(&check(&mut s,&p,&source(1))),original);
+}
+#[test]
+fn typed_kernel_admission_is_fail_closed() {
+    let f=Scratch::new();let p=f.0.join("main.hue");let mut s=vulkan_session();
+    for (kernel,reason) in [
+        ("fn kernel(value:i64,index:u32)->i64{value}","effect-free"),
+        ("fn kernel(value:i32,index:u32)->u32{0}","effect-free"),
+        ("fn kernel(value:f32,index:u32)->f32{value}","Metal floating-point profile"),
+        ("fn kernel(value:u32,index:u32)->u32{value+1}","independently verify"),
+        ("fn helper(x:u32)->u32{x} fn kernel(value:u32,index:u32)->u32{helper(value)}","effect-free"),
+        ("fn kernel(value:u32,index:u32)->u32{let p=&value;*p}","effect-free"),
+        ("fn kernel(value:u32,index:u32)->u32 req:[value<10]{value+1}","effect-free"),
+        ("fn kernel(value:u32,index:u32)->u32{let mut v=value;if value==0{v=index;}v}","effect-free"),
+        ("trusted ffi fn kernel(value:u32,index:u32)->u32 effects:[];","effect-free"),
+        ("fn kernel<T:Copy>(value:T,index:u32)->T{value}","concrete ordinary"),
+    ] {
+        let c=check(&mut s,&p,&format!("{PREFIX}{kernel}\n{MAIN}"));
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains(reason)),"{kernel}: {:#?}",c.diagnostics);
+    }
+    let shadow=MAIN.replace("let mut s:i32=0;","let kernel:u32=7;let mut s:i32=0;");
+    let c=check(&mut s,&p,&format!("{PREFIX}fn kernel(value:u32,index:u32)->u32{{value}} {shadow}"));
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("shadows")));
+}
+#[test]
+fn gpu_kernel_uses_ordinary_namespace_even_with_same_named_macro(){
+    let f=Scratch::new();let p=f.0.join("main.hue");let mut s=vulkan_session();
+    let source=format!("{PREFIX}fn kernel(value:u32,index:u32)->u32{{value}} {MAIN}");
+    let ordinary=artifact(&check(&mut s,&p,&source));
+    let both=format!("{PREFIX}fn kernel(value:u32,index:u32)->u32{{value}} macro kernel {{($v:expr)=>{{$v}}}} {MAIN}");
+    assert_eq!(artifact(&check(&mut s,&p,&both)),ordinary);
+    let macro_only=format!("{PREFIX}macro kernel {{($v:expr)=>{{$v}}}} {MAIN}");
+    let refused=check(&mut s,&p,&macro_only);
+    assert!(refused.diagnostics.iter().any(|d|d.code=="HUE-R014"),"{:#?}",refused.diagnostics);
+    let forged=format!("{PREFIX}fn kernel(value:u32,index:u32)->u32{{value}} macro bad {{()=>{{#std::gpu::kernel_bytes[kernel,64]}}}} fn main(){{let x=#bad[];}}");
+    let refused=check(&mut s,&p,&forged);
+    assert!(refused.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("belongs to std::gpu::prepare_fn")));
+}
+#[test]
+fn checked_guarded_branch_gpu_artifact(){
+    let f=Scratch::new();let p=f.0.join("main.hue");let mut s=vulkan_session();
+    let guarded=format!("{PREFIX}fn kernel(value:u32,index:u32)->u32{{if value<4294967295{{return value+1;}}value}} {MAIN}");
+    let bytes=artifact(&check(&mut s,&p,&guarded));
+    assert!(bytes.len()>20);
+    let bad=guarded.replace("value<4294967295","value<=4294967295");
+    let c=check(&mut s,&p,&bad);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("independently verify")),"{:#?}",c.diagnostics);
+    assert_eq!(artifact(&check(&mut s,&p,&guarded)),bytes);
+}
+#[test]
+#[cfg(target_os="macos")]
+#[ignore="requires native Apple Metal tools and real GPU"]
+fn ordinary_typed_hue_gpu_metal_sourcefree_both_profiles(){
+    let f=Scratch::new();
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let src=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gpu_typed_map/main.hue");
+    let relocation=f.0.join("relocated");fs::create_dir(&relocation).unwrap();
+    for release in [false,true] {
+        let exe=f.0.join(if release{"release"}else{"dev"});
+        let mut cmd=Command::new(&cli);cmd.arg("build").arg(&src).args(["--clean","--jobs","2","--backend","c","--out"]).arg(&exe);
+        if release{cmd.arg("--release");}
+        let r=cmd.output().unwrap();assert!(r.status.success(),"{}\n{}",String::from_utf8_lossy(&r.stdout),String::from_utf8_lossy(&r.stderr));
+        let dest=relocation.join(exe.file_name().unwrap());fs::copy(exe,&dest).unwrap();
+        assert_eq!(Command::new(dest).current_dir(&relocation).status().unwrap().code(),Some(0));
+    }
+}
+
+#[test]
+fn scalar_kind_matches_signature_and_edits_invalidate() {
+    let f=Scratch::new();let p=f.0.join("main.hue");let mut s=vulkan_session();
+    let source=|guard|format!("{PREFIX}fn kernel(value:i32,index:u32)->i32{{if value<{guard}{{return value+1;}}value}} {MAIN}");
+    let original=artifact(&check(&mut s,&p,&source("2147483647")));
+    assert_eq!(&original[4..8],&2u32.to_le_bytes());
+    assert_eq!(artifact(&check(&mut s,&p,&source("2147483647"))),original);
+    assert_ne!(artifact(&check(&mut s,&p,&source("2147483646"))),original);
+    assert_eq!(artifact(&check(&mut s,&p,&source("2147483647"))),original);
+    let unsafe_kernel=format!("{PREFIX}fn kernel(value:i32,index:u32)->i32{{value+1}} {MAIN}");
+    let c=check(&mut s,&p,&unsafe_kernel);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("independently verify")),"{:#?}",c.diagnostics);
+    let forged="use std::gpu; use std::gpu::vulkan; @fn main()->i32 {let mut s:i32=0;let bytes:[u8;36]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];let k=vulkan::prepare_bytes@(&bytes,7,1,&mut s);if k.is_null(){return s;}gpu::close(k);0}";
+    let c=check(&mut s,&p,forged);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("only available through")),"{:#?}",c.diagnostics);
+}
+
+#[test]
+#[cfg(target_os="macos")]
+#[ignore="requires native Apple Metal tools and real GPU"]
+fn ordinary_typed_scalar_gpu_metal_sourcefree_both_profiles(){
+    let f=Scratch::new();
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let src=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gpu_scalar_map/main.hue");
+    let relocation=f.0.join("relocated");fs::create_dir(&relocation).unwrap();
+    for release in [false,true] {
+        let exe=f.0.join(if release{"release"}else{"dev"});
+        let mut cmd=Command::new(&cli);cmd.arg("build").arg(&src).args(["--clean","--jobs","2","--backend","c","--out"]).arg(&exe);
+        if release{cmd.arg("--release");}
+        let r=cmd.output().unwrap();assert!(r.status.success(),"{}\n{}",String::from_utf8_lossy(&r.stdout),String::from_utf8_lossy(&r.stderr));
+        let dest=relocation.join(exe.file_name().unwrap());fs::copy(exe,&dest).unwrap();
+        assert_eq!(Command::new(dest).current_dir(&relocation).status().unwrap().code(),Some(0));
+    }
+}
+
+#[test]
+fn generic_map_uses_the_same_exact_slice_types() {
+    let f=Scratch::new();let p=f.0.join("main.hue");let mut s=vulkan_session();
+    let body=|input,output,input_value,output_value|format!(r#"{PREFIX}
+fn kernel(value:i32,index:u32)->i32{{value}}
+@fn main()->i32{{
+    let mut status:i32=0;let k=#gpu::prepare_fn[kernel,2,&mut status];
+    if k.is_null(){{return status;}}
+    let i:[{input};2]=[{input_value},{input_value}];
+    let mut o:[{output};2]=[{output_value},{output_value}];
+    status=gpu::map(k,&i,&mut o);gpu::close(k);status
+}}"#);
+    let correct=check(&mut s,&p,&body("i32","i32","-1","0"));
+    assert!(correct.diagnostics.is_empty(),"{:#?}",correct.diagnostics);
+    for (i,o,a,b) in [("i32","u32","-1","0"),("u64","u64","1","0")]{
+        let bad=check(&mut s,&p,&body(i,o,a,b));
+        assert!(!bad.diagnostics.is_empty(),"invalid map accepted for {i}->{o}");
+    }
+}
+
+#[test]
+fn native16_typed_map_rejects_vulkan_profile(){
+    let f=Scratch::new();let p=f.0.join("main.hue");let mut s=vulkan_session();
+    for ty in ["u16","i16"]{
+        let c=check(&mut s,&p,&format!("{PREFIX}fn kernel(value:{ty},index:u32)->{ty}{{value}} {MAIN}"));
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("native Metal integer profile")),"{:#?}",c.diagnostics);
+    }
+}
+
+#[test]
+#[cfg(target_os="macos")]
+#[ignore="requires installed Apple Metal shader compiler"]
+fn native16_typed_artifacts_and_warm_edit(){
+    let f=Scratch::new();let p=f.0.join("main.hue");let mut s=Session::default();
+    s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
+    let source=|limit|format!("{PREFIX}fn kernel(value:u16,index:u32)->u16{{if value<{limit}{{return value+1;}}value}} {MAIN}");
+    let bytes=|c:&hue::Check,kind:u32|{
+        let b=artifact_bytes(c);
+        assert_eq!(&b[..4],b"HGM2");
+        assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()),kind);
+        assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize,b.len()-16);
+        assert_eq!(&b[16..20],b"HMC1");
+        b
+    };
+    let first=bytes(&check(&mut s,&p,&source(65535)),4);
+    let edited=bytes(&check(&mut s,&p,&source(65534)),4);
+    assert_ne!(first,edited,"warm body edit retained stale GPU artifact");
+    let bad=source(65535).replace("value<65535","value<=65535");
+    let c=check(&mut s,&p,&bad);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("independently verify")),"{:#?}",c.diagnostics);
+    let signed=format!("{PREFIX}fn kernel(value:i16,index:u32)->i16{{if value<32767{{return value+1;}}value}} {MAIN}");
+    bytes(&check(&mut s,&p,&signed),5);
+    let resident="use std::gpu::resident; fn kernel(value:u16,index:u32)->u16{value} @fn main()->i32{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){return 1;}let k=#resident::prepare_fn[d,kernel,&mut s];resident::close_device(d);if k.is_null(){return 2;}resident::close_kernel(k);0}";
+    let c=check(&mut s,&p,resident);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("do not yet support resident")),"{:#?}",c.diagnostics);
+}
+
+#[test]
+#[cfg(target_os="macos")]
+#[ignore="requires real Apple Metal GPU"]
+fn native16_metal_sourcefree_both_profiles(){
+    let f=Scratch::new();
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let src=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gpu_native16_map/main.hue");
+    let relocation=f.0.join("relocated");fs::create_dir(&relocation).unwrap();
+    for release in [false,true] {
+        let exe=f.0.join(if release{"release"}else{"dev"});
+        let mut cmd=Command::new(&cli);cmd.arg("build").arg(&src).args(["--clean","--jobs","2","--backend","c","--out"]).arg(&exe);
+        if release{cmd.arg("--release");}
+        let r=cmd.output().unwrap();assert!(r.status.success(),"{}\n{}",String::from_utf8_lossy(&r.stdout),String::from_utf8_lossy(&r.stderr));
+        let dest=relocation.join(exe.file_name().unwrap());fs::copy(exe,&dest).unwrap();
+        assert_eq!(Command::new(dest).current_dir(&relocation).status().unwrap().code(),Some(0));
+    }
+}
+
+#[test]
+#[cfg(target_os="macos")]
+fn native16_transport_transactional_mock(){
+    let f=Scratch::new();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let exe=f.0.join("mock");
+    let out=Command::new("/usr/bin/clang").args(["-std=c11","-O2","-I"])
+        .arg(root.join("std/src/gpu/native")).arg(root.join("tests/native/gpu_map_native16_mock.c"))
+        .arg("-o").arg(&exe).output().unwrap();
+    assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+    assert_eq!(Command::new(exe).status().unwrap().code(),Some(0));
+}

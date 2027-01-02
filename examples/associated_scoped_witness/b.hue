@@ -1,0 +1,6 @@
+use protocol::Graph;
+use model::Counter;
+pub impl Graph<u32>[Node=u16] for Counter {
+    fn node(&self,input:u32)->u16 {29}
+}
+pub fn marker()->u32 {1}

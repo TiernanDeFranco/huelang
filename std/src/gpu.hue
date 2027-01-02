@@ -1,0 +1,101 @@
+//! GPU-only compute on the hosted target's matching offline shader backend.
+//! The fixed-map profile supports reusable synchronous scalar maps. No window,
+//! raster pipeline, target, graphics frame or silent CPU fallback is needed.
+//! A prepared kernel owns one real offscreen GPU device until close; prepare
+//! once, reuse for many maps. A successful map returns after GPU readback.
+// Shared RHI implementation; native C imports deduplicate by canonical path.
+use C "render/native/hue_bridge.c";
+use C "gpu/native/map.c";
+pub use std::render::{ok,invalid_argument,invalid_state,unsupported,out_of_memory,limit,backend_error,invalid_handle};
+
+/// Opaque owning handle; close exactly once. The checked resource lifetime
+/// invalidates aliases at close. This is not a graphics pipeline or raw GPU ID.
+pub type Kernel = ^mut ();
+
+/// Prepare an actual GPU map from a named checked HueSL module with a u32
+/// value/index entry. Capacity is the maximum number of elements per call.
+/// Status is nonzero on failure; no automatic scalar substitute.
+pub macro prepare {
+    ($shader: ident, $capacity: expr, $status: expr) => { {
+        let words = $shader::compute_spirv();
+        #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
+            std::gpu::metal::prepare@(&words,$shader::workgroup_size(),$capacity,$status)
+        } #else {
+            #if target_hosted() && target_os("windows") && target_shader_backend("d3d12") {
+                std::gpu::d3d12::prepare@(&words,$shader::workgroup_size(),$capacity,$status)
+            } #else {
+                #if target_hosted() && (target_os("windows") || target_os("linux")) && target_shader_backend("vulkan") {
+                    std::gpu::vulkan::prepare@(&words,$shader::workgroup_size(),$capacity,$status)
+                } #else {
+                    #[assert(false)];
+                }
+            }
+        }
+    } }
+}
+
+/// Compile an ordinary independently verified Hue scalar function (T,u32)->T to the
+/// selected GPU at build time. Default workgroup width 64; explicit width
+/// must be a 1..256 literal. Same prepared GPU ownership as prepare.
+pub macro prepare_fn {
+    ($function: expr, $capacity: expr, $status: expr) => {
+        #std::gpu::prepare_fn[$function,64,$capacity,$status]
+    };
+    ($function: expr, $width: expr, $capacity: expr, $status: expr) => { {
+        #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
+            std::gpu::metal::prepare_bytes@(#std::gpu::kernel_bytes[$function,$width],$width,$capacity,$status)
+        } #else {
+            #if target_hosted() && (target_os("windows") || target_os("linux")) && target_shader_backend("vulkan") {
+                std::gpu::vulkan::prepare_bytes@(#std::gpu::kernel_bytes[$function,$width],$width,$capacity,$status)
+            } #else {
+                // Enter the sealed primitive for its target-specific diagnostic,
+                // without attempting to create any native provider.
+                let unsupported = #std::gpu::kernel_bytes[$function,$width];
+                #[assert(false)];
+            }
+        }
+    } }
+}
+
+// Private native specializations. The public API selects from the closed
+// set of supported concrete layouts, not width-equivalent custom records.
+trusted ffi fn map_u32(kernel: Kernel, input: &[u32], output: &mut [u32]) -> i32
+    symbol: "hue_gpu_map"
+    effects: [BorrowHandle(kernel, close), Read(input), Write(output)];
+trusted ffi fn map_i32(kernel: Kernel, input: &[i32], output: &mut [i32]) -> i32
+    symbol: "hue_gpu_map_i32"
+    effects: [BorrowHandle(kernel, close), Read(input), Write(output)];
+trusted ffi fn map_f32(kernel: Kernel, input: &[f32], output: &mut [f32]) -> i32
+    symbol: "hue_gpu_map_f32"
+    effects: [BorrowHandle(kernel, close), Read(input), Write(output)];
+trusted ffi fn map_u16(kernel: Kernel, input: &[u16], output: &mut [u16]) -> i32
+    symbol: "hue_gpu_map_u16"
+    effects: [BorrowHandle(kernel, close), Read(input), Write(output)];
+trusted ffi fn map_i16(kernel: Kernel, input: &[i16], output: &mut [i16]) -> i32
+    symbol: "hue_gpu_map_i16"
+    effects: [BorrowHandle(kernel, close), Read(input), Write(output)];
+
+/// Equal-length, same-type, disjoint caller-owned input/output. A single
+/// generic interface specializes to its checked scalar layout. Metal native
+/// 16-bit arithmetic has an explicit four-byte transfer carrier; public
+/// slices still use two-byte elements, with no per-dispatch host allocation.
+/// The opaque owning kernel retains its prepared element kind; a mismatched
+/// dispatch returns invalid_argument() before any output modification.
+/// The synchronous transfer buffers are reused. Driver submission objects
+/// may allocate internally. No host fallback is executed.
+pub fn map<T:Copy>(kernel: Kernel, input: &[T], output: &mut [T]) -> i32
+    req: [Disjoint(input,input.len(),output,output.len())]
+    effects: [BorrowHandle(kernel, close), Read(input), Write(output)]
+{
+    #if same_type::<T,u32>() { map_u32(kernel,input,output) }
+    #else #if same_type::<T,i32>() { map_i32(kernel,input,output) }
+    #else #if same_type::<T,f32>() { map_f32(kernel,input,output) }
+    #else #if same_type::<T,u16>() { map_u16(kernel,input,output) }
+    #else #if same_type::<T,i16>() { map_i16(kernel,input,output) }
+    #else { #[assert(false)]; invalid_argument() }
+}
+
+/// Destroy the prepared kernel and its real device; consumes the handle.
+pub trusted ffi fn close(kernel: Kernel)
+    symbol: "hue_gpu_map_close"
+    effects: [Release(kernel)];

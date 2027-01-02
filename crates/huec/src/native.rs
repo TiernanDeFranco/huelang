@@ -1372,9 +1372,17 @@ fn finish_c_units(
     }
     if check.project.source_os == crate::target::SourceOs::Macos
         && work.foreign.keys().any(|&module| check.project.is_std_module(module)
-            && check.project.qualified_module(module) == "std::render::metal")
+            && matches!(check.project.qualified_module(module).as_str(), "std::render::metal" | "std::gpu::metal"))
     {
         for framework in ["Cocoa.framework","Metal.framework","QuartzCore.framework"] {
+            links.entry(framework.into()).or_insert((LinkKind::Dynamic, program.root, None));
+        }
+    }
+    if check.project.source_os == crate::target::SourceOs::Macos
+        && work.foreign.keys().any(|&module| check.project.is_std_module(module)
+            && check.project.qualified_module(module) == "std::gpu::resident")
+    {
+        for framework in ["Foundation.framework","Metal.framework"] {
             links.entry(framework.into()).or_insert((LinkKind::Dynamic, program.root, None));
         }
     }
@@ -3704,6 +3712,16 @@ impl Body<'_> {
                 format!("(-({}))", self.value(inner)?)
             }
             E::Not(inner) => format!("(!({}))", self.value(inner)?),
+            E::EnumRetype(inner) => {
+                let (Type::Record(a),Type::Record(b))=(&inner.ty,&expr.ty) else{return Err(unsupported(expr.span,"enum refinement layout"));};
+                if !a.same_enum_representation(b)
+                    ||if inner.ty.needs_drop(){!crate::verify::can_transfer_owner(&inner.ty)||!crate::verify::can_transfer_owner(&expr.ty)}
+                        else{!inner.ty.is_copy()||!expr.ty.is_copy()}{
+                    return Err(unsupported(expr.span,"enum refinement layout"));
+                }
+                self.types.name(&expr.ty,expr.span)?;
+                return self.value(inner);
+            }
             E::IntCast(inner) => {
                 let ty = self.types.name(&expr.ty, expr.span)?;
                 format!("(({ty})({}))", self.value(inner)?)
@@ -5875,6 +5893,7 @@ fn has_effect(expr: &Expr) -> bool {
         | E::Field(value, _)
         | E::Neg(value)
         | E::IntCast(value)
+        | E::EnumRetype(value)
         | E::Not(value)
         | E::RawIsNull(value)
         | E::Inner(value)
@@ -6438,7 +6457,7 @@ mod tests {
             fn zero() -> usize { 0 }
             fn main() -> i32 {
                 let sample = Sample { data: [1, 2, 3] };
-                let known = #zero[];
+                let known = #zero();
                 #[assert(known == 0)]
                 get(&sample.data, known)
             }

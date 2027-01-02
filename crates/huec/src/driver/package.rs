@@ -169,6 +169,9 @@ struct BuildSpec {
     #[serde(default)]
     c_contracts: BTreeMap<String, String>,
     c_cache: Option<bool>,
+    c_hermetic_cache: Option<bool>,
+    #[serde(default)]
+    c_hermetic_roots: Vec<PathBuf>,
 }
 
 #[derive(Clone, Default)]
@@ -187,6 +190,8 @@ pub(super) struct BuildConfig {
     pub(super) c_defines: Vec<OsString>,
     pub(super) c_contracts: BTreeMap<String, String>,
     pub(super) c_cache: Option<bool>,
+    pub(super) c_hermetic_cache: Option<bool>,
+    pub(super) c_hermetic_roots: Vec<PathBuf>,
 }
 
 impl BuildConfig {
@@ -291,6 +296,17 @@ impl BuildConfig {
         }
         self.c_contracts.extend(spec.c_contracts);
         self.c_cache = spec.c_cache.or(self.c_cache);
+        self.c_hermetic_cache = spec.c_hermetic_cache.or(self.c_hermetic_cache);
+        for path in spec.c_hermetic_roots {
+            if path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                return Err(Error::manifest(manifest, "build.c_hermetic_roots requires explicit nonescaping relative directories"));
+            }
+            let resolved = local_path(manifest, base, &path)?;
+            if !resolved.is_dir() {
+                return Err(Error::manifest(manifest, "build.c_hermetic_roots directory does not exist"));
+            }
+            self.c_hermetic_roots.push(resolved);
+        }
         Ok(())
     }
 }

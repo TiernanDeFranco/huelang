@@ -42,9 +42,9 @@ fn main() -> i32 {
     #[assert(i64(i8(-1)) == -1)];
     #[assert(u8(u16(255)) == 255)];
     #[assert(u32(16).shr(2).bit_and(7).bit_xor(6).bit_or(8) == 10)];
-    let baked = #u64[1].shl(63);
+    let baked = #u64(1).shl(63);
     #[assert(baked == 9223372036854775808)];
-    let field = #pack[255, 7];
+    let field = #pack(255, 7);
     #[assert(field != None)];
     #[assert(field.inner() == 32640)];
     0

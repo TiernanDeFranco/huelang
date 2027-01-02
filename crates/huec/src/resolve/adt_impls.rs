@@ -1,4 +1,4 @@
-use super::Project;
+use super::{Project,Target};
 use crate::{
     diag::{Diagnostic, Related, Span},
     syntax::{ImplDecl, Method, Type, TypeKind},
@@ -45,6 +45,16 @@ pub(super) fn split_variant_impl(
         });
     if !grouped {
         return vec![implementation];
+    }
+    let declaration_constraints=traits::trait_reference(&implementation.trait_ty).and_then(|(path,_)|
+        match project.lookup(module,path).ok()?.0 {Target::Trait(id)=>Some(id),_=>None}
+    ).is_some_and(|id|{
+        let decl=&project.traits[id].declaration;
+        !decl.where_predicates.is_empty()||decl.input_parameters.iter().chain(&decl.associated_parameters).any(|param|param.bound.is_some())
+    });
+    if declaration_constraints||!implementation.where_predicates.is_empty()||implementation.generic_parameters.iter().any(|param|param.bound.is_some()||param.default.is_some()){
+        diagnostics.push(Diagnostic::error("HUE-R009","where or bounded/defaulted parameters on a grouped variant implementation need standalone variant implementations",span));
+        return Vec::new();
     }
     let Some(parent) = target.filter(|id| project.enums.contains_key(id)) else {
         diagnostics.push(Diagnostic::error(
@@ -118,6 +128,7 @@ pub(super) fn split_variant_impl(
         .map(|(target, methods)| ImplDecl {
             associated: None,
                 plain_generics: Vec::new(), plain_capacity: None,
+                generic_parameters:Vec::new(),where_predicates:Vec::new(),
             trait_ty: implementation.trait_ty.clone(),
             target,
             methods,

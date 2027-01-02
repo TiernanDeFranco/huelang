@@ -16,7 +16,7 @@ fn wire_layout(slot: usize, flags_align: usize, sequence_align: usize) -> usize
 }
 
 macro header_layout {
-    ($slot: expr) => { #wire_layout[$slot, 2, 4] }
+    ($slot: expr) => { #wire_layout($slot, 2, 4) }
 }
 
 fn decode_header(bytes: &[u8]) -> Option<Header> {

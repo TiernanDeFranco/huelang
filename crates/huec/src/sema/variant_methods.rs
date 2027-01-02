@@ -117,6 +117,11 @@ impl Lower<'_> {
         ) {
             Ok(Some(candidate)) => {
                 self.used_variant_dispatch = true;
+                if value.ty.needs_drop() && matches!(&value.ty,Type::Record(r) if r.enum_subset().is_some())
+                    && !matches!(candidate.adaptation,ReceiverAdaptation::Same){
+                    self.error("HUE-T005","Owning enum subsets support consuming by-value parent methods only; widen explicitly before borrowing",span);
+                    return Some(error_expr(span));
+                }
                 if matches!(candidate.adaptation, ReceiverAdaptation::Borrow(true)) {
                     self.error(
                         "HUE-T005",

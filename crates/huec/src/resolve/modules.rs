@@ -9,7 +9,7 @@ use crate::{
     syntax::{Token, TokenKind, Visibility},
 };
 
-use super::{Binding, Dependency, DependencyKind, Loader, Project, Symbol, Target};
+use super::{Binding, Dependency, DependencyKind, Loader, NameNamespace, Project, Symbol, Target};
 
 pub const PACKAGE_MANIFEST: &str = "hue.toml";
 
@@ -319,7 +319,7 @@ impl Project {
             .is_some_and(|root| self.modules[module].parent == Some(self.namespaces[&root]))
     }
 
-    fn root_namespace(&self, module: usize) -> usize {
+    pub(super) fn root_namespace(&self, module: usize) -> usize {
         self.namespaces[&self.modules[module].root]
     }
 
@@ -364,7 +364,7 @@ impl Project {
         }
     }
 
-    fn dependency(&self, from: usize, name: &str) -> Option<usize> {
+    pub(super) fn dependency(&self, from: usize, name: &str) -> Option<usize> {
         if self.is_std_module(from) {
             return None;
         }
@@ -380,22 +380,10 @@ impl Project {
         Some(self.namespaces[&entry])
     }
 
-    pub(super) fn ambiguous_module_start(
-        &self,
-        from: usize,
-        name: &str,
-        skip: Option<usize>,
-    ) -> bool {
-        let local = self.modules[from].names.get(name);
-        if local.is_some_and(
-            |binding| !matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip),
-        ) {
-            return false;
-        }
+    pub(super) fn ambiguous_module_start(&self, from: usize, name: &str) -> bool {
+        // Called only after the ordinary local namespace has no candidate.
         self.dependency(from, name).is_some()
-            && self.modules[self.root_namespace(from)]
-                .children
-                .contains_key(name)
+            && self.modules[self.root_namespace(from)].children.contains_key(name)
     }
 
     pub(super) fn path_binding(
@@ -410,7 +398,10 @@ impl Project {
             .names
             .get(name)
             .filter(|binding| !matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip));
-        if let Some(binding) = local.or_else(|| scope.children.get(name)) {
+        let alias = scope.import_names.get(name).and_then(|bindings|
+            bindings.iter().find(|binding| !matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip)));
+        if let Some(binding) = local.or(alias).or_else(|| scope.children.get(name)).or_else(|| scope.macro_names.get(name)
+            .filter(|binding| !matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip))) {
             return Some((current, *binding));
         }
         // An external package's public entry declarations are its top-level
@@ -419,8 +410,10 @@ impl Project {
         if scope.namespace && self.extern_packages.get(&scope.name) == Some(&scope.root)
             && self.namespaces[&scope.root] == current
             && let Some(binding) = self.modules[scope.root].names.get(name)
-                .filter(|binding| binding.visibility.is_exported())
-                .filter(|binding| !matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip))
+                .into_iter().chain(self.modules[scope.root].import_names.get(name).into_iter().flatten())
+                .chain(self.modules[scope.root].macro_names.get(name))
+                .find(|binding| binding.visibility.is_exported()
+                    && !matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip))
         {
             return Some((scope.root, *binding));
         }
@@ -434,6 +427,39 @@ impl Project {
             }
         }
         None
+    }
+
+    fn discovery_bindings(&self, current: usize, name: &str, first: bool, skip: Option<usize>) -> Vec<(usize, Binding)> {
+        let scope = &self.modules[current];
+        let mut rows = Vec::new();
+        let append = |rows: &mut Vec<(usize, Binding)>, owner: usize, exported: bool| {
+            let module = &self.modules[owner];
+            for binding in module.names.get(name).into_iter()
+                .filter(|binding| matches!(binding.symbol, Symbol::Definition(_)))
+                .chain(module.import_names.get(name).into_iter().flatten())
+                .chain(module.macro_names.get(name).into_iter().filter(|binding| matches!(binding.symbol, Symbol::Definition(_))))
+            {
+                if matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip)
+                    || (exported && !binding.visibility.is_exported()) { continue; }
+                rows.push((owner, *binding));
+            }
+        };
+        append(&mut rows, current, false);
+        if let Some(binding) = scope.children.get(name) { rows.push((current, *binding)); }
+        if scope.namespace && self.extern_packages.get(&scope.name) == Some(&scope.root)
+            && self.namespaces[&scope.root] == current {
+            append(&mut rows, scope.root, true);
+        }
+        if first {
+            let root = self.root_namespace(current);
+            if root != current && let Some(binding) = self.modules[root].children.get(name) {
+                rows.push((root, *binding));
+            }
+            if let Some(dependency) = self.dependency(current, name) {
+                rows.push((current, Self::namespace_binding(scope.file, dependency)));
+            }
+        }
+        rows
     }
 
     fn namespace_binding(file: usize, module: usize) -> Binding {
@@ -452,14 +478,15 @@ impl Project {
             if module.root != root {
                 continue;
             }
-            for (name, binding) in &module.names {
+            for (name, binding, lane) in module.names.iter().map(|(name, binding)| (name, binding, NameNamespace::Value))
+                .chain(module.macro_names.iter().map(|(name, binding)| (name, binding, NameNamespace::Macro))) {
                 if !binding.visibility.is_exported() {
                     continue;
                 }
                 let target = match binding.symbol {
                     Symbol::Definition(target) => target,
                     Symbol::Import(index) => {
-                        let Some(Ok((target, _))) = self.imported.get(index) else {
+                        let Some(Ok((target, _))) = self.imported.get(index).map(|lanes| &lanes[lane.index()]) else {
                             continue;
                         };
                         *target
@@ -1053,28 +1080,36 @@ impl Loader<'_> {
                     self.ensure_child(self.project.root_namespace(current), name, span);
                 }
             }
-            let (owner, binding) = self.project.path_binding(current, name, first, skip)?;
-            if !self.project.visible(from, owner, binding.visibility) {
-                return None;
-            }
-            target = match binding.symbol {
-                Symbol::Definition(target) => target,
-                Symbol::Import(id) => {
-                    if imports.contains(&id) {
-                        return None;
+            let terminal = step + offset + 1 == path.len();
+            let mut selected = None;
+            let candidates = self.project.discovery_bindings(current, name, first, skip);
+            for (owner, binding) in candidates {
+                if !self.project.visible(from, owner, binding.visibility) { continue; }
+                let candidate = match binding.symbol {
+                    Symbol::Definition(target) => Some(target),
+                    Symbol::Import(id) => {
+                        if imports.contains(&id) { continue; }
+                        self.dormant_std_reexports.remove(&id);
+                        let alias = &self.project.imports[id];
+                        let (from, path, span) = (alias.module, alias.path.clone(), alias.span);
+                        imports.push(id);
+                        let target = self.discover_path(from, &path, span, imports);
+                        imports.pop();
+                        target
                     }
-                    // The alias demand is made only after ordinary
-                    // visibility and cycle checks above. Its target then
-                    // follows the same recursive discovery as all imports.
-                    self.dormant_std_reexports.remove(&id);
-                    let alias = &self.project.imports[id];
-                    let (from, path, span) = (alias.module, alias.path.clone(), alias.span);
-                    imports.push(id);
-                    let target = self.discover_path(from, &path, span, imports);
-                    imports.pop();
-                    target?
+                };
+                let Some(candidate) = candidate else { continue; };
+                // A macro can never be a qualified prefix. Follow the
+                // ordinary module alias even when a macro alias was parsed
+                // before it. Terminal demand visits both alias lanes.
+                if terminal {
+                    if selected.is_none() { selected = Some(candidate); }
+                } else if !matches!(candidate, Target::Macro(_)) {
+                    selected = Some(candidate);
+                    break;
                 }
-            };
+            }
+            target = selected?;
             if let Target::Provider(id) = target
                 && step + offset + 2 == path.len()
             {

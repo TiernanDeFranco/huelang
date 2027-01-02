@@ -489,6 +489,10 @@ struct State {
     distinct: Vec<(Symbol, Symbol)>,
     ranges: Vec<(Symbol, Number)>,
     variant_facts: variant_facts::VariantFacts,
+    // Sparse (owner root, discriminant snapshot, tag) provenance. Ordinary
+    // checks have no entries. Only boundary materialization supplies it;
+    // constructed allocations never acquire an inactive-alternative claim.
+    enum_boundary_origins: Vec<(usize,usize,usize)>,
     feasible: bool,
     reads: Vec<SliceRead>,
     // Immutable coordinates for pre-state copies, separate from current reads.
@@ -631,6 +635,7 @@ impl State {
             distinct: Vec::new(),
             ranges: Vec::new(),
             variant_facts: variant_facts::VariantFacts::default(),
+            enum_boundary_origins: Vec::new(),
             feasible: true,
             reads: Vec::new(),
             entry_reads: Vec::new(),
@@ -666,6 +671,10 @@ impl State {
             handle: None,
         });
         id
+    }
+
+    fn enum_boundary_origin(&self,root:usize)->Option<(usize,usize)>{
+        self.enum_boundary_origins.iter().find_map(|&(owner,snapshot,tag)|(owner==root).then_some((snapshot,tag)))
     }
 
     fn heap(&mut self, span: Span, value: Value) -> usize {
@@ -1191,6 +1200,13 @@ impl State {
             true
         });
         self.variant_facts.remap_roots(&remap);
+        // A hypothetical root's authority is tied to the original snapshot,
+        // not a numeric slot that may be recycled. A dead snapshot does
+        // not survive simply because a root once belonged to that alternative.
+        self.enum_boundary_origins.retain_mut(|(root,snapshot,_)|{
+            let (Some(next_root),Some(next_snapshot))=(remap[*root],remap[*snapshot]) else{return false;};
+            *root=next_root;*snapshot=next_snapshot;true
+        });
         if let Some(terms) = &mut self.arithmetic_terms {
             terms.retain_mut(|term| {
                 term.key.guard_survives_compaction()
@@ -1829,11 +1845,11 @@ fn unknown(ty: &Type) -> Option<Value> {
                 .collect::<Option<Vec<_>>>()?;
             if let Some(variants) = &record.enum_payloads {
                 let max = variants.len().checked_sub(1)?;
-                fields[0] = Value::Int(Number {
-                    min: 0,
-                    max: max as i128,
-                    symbol: None,
-                });
+                let (min,max)=if let Some(set)=record.enum_subset(){
+                    if set.mask==0||max>=128||set.mask.leading_zeros() < 127-max as u32{return None;}
+                    variant_facts::bounds(set.mask)
+                }else{(0,max as i128)};
+                fields[0] = Value::Int(Number {min,max,symbol:None});
             } else if absent_option_record(record) {
                 fields[0] = Value::None;
             } else if let Some((_, tag)) = &record.enum_variant
@@ -1850,7 +1866,7 @@ fn unknown(ty: &Type) -> Option<Value> {
         _ => None,
     }
 }
-fn can_transfer_owner(ty: &Type) -> bool {
+pub(crate) fn can_transfer_owner(ty: &Type) -> bool {
     if matches!(ty, Type::HeapArray(item) if item.is_copy() && item.growable_element() && unknown(item).is_some()) {
         return true;
     }
@@ -1895,7 +1911,7 @@ pub(crate) fn valid_owner_enum_tag(signature: &Signature, tag: usize, field: usi
     }
     let Type::Record(record)=&signature.ret else {return false;};
     let Some(variants)=&record.enum_payloads else {return false;};
-    if field==0 || variants.get(tag).copied().flatten()!=Some(field)
+    if !record.allows_enum_tag(tag) || field==0 || variants.get(tag).copied().flatten()!=Some(field)
         || !matches!(record.fields.first().map(|f|&f.ty),Some(Type::Int(_)))
         || variants.iter().any(|v|v.is_none_or(|i|i==0||i>=record.fields.len()))
     {return false;}
@@ -1949,22 +1965,44 @@ fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
     if ty.needs_drop() && can_transfer_owner(ty) {
         match ty {
             Type::Record(record) => {
-                let mut fields = record
-                    .fields
-                    .iter()
-                    .map(|field| boundary_value(state, &field.ty, span))
-                    .collect::<Option<Vec<_>>>()?;
-                if let Some(variants) = &record.enum_payloads {
-                    // Each payload identity is hypothetical until a checked
-                    // tag establishes its presence. No allocation is claimed.
-                    fields[0] = Value::Int(Number {
-                        min: 0,
-                        max: variants.len().checked_sub(1)? as i128,
-                        symbol: None,
-                    });
-                    state.track_number(span, &mut fields[0]);
+                if let Some(variants)=&record.enum_payloads {
+                    // Retain the parent representation. Only legal alternatives
+                    // have hypothetical identities at a refined boundary.
+                    let mut fields=vec![Value::Unit;record.fields.len()];
+                    let max=variants.len().checked_sub(1)?;
+                    let (min,max)=if let Some(set)=record.enum_subset(){
+                        if set.mask==0||max>=128||set.mask.leading_zeros()<127-max as u32{return None;}
+                        variant_facts::bounds(set.mask)
+                    }else{(0,max as i128)};
+                    fields[0]=Value::Int(Number{min,max,symbol:None});
+                    state.track_number(span,&mut fields[0]);
+                    let Value::Int(tag)=&fields[0] else{unreachable!()};
+                    let snapshot=match &tag.symbol{Some(Symbol::Snapshot(id))=>Some(*id),_=>None};
+                    if let Some(set)=record.enum_subset(){
+                        if let Some(symbol)=&tag.symbol{state.variant_facts.set(symbol,set.mask);}
+                    }
+                    for (case,field) in variants.iter().enumerate(){
+                        if !record.allows_enum_tag(case){continue;}
+                        let index=(*field)?;
+                        fields[index]=boundary_value(state,&record.fields[index].ty,span)?;
+                        if variants.len()<=128 && let Some(snapshot)=snapshot{
+                            let mut roots=Vec::new();
+                            if !owned_roots(state,&fields[index],&mut roots){return None;}
+                            for root in roots{
+                                // A nested owning enum is not part of this
+                                // initial transfer profile. Never replace
+                                // another discriminant's provenance.
+                                if state.enum_boundary_origin(root).is_none(){
+                                    state.enum_boundary_origins.push((root,snapshot,case));
+                                }
+                            }
+                        }
+                    }
+                    return Some(Value::Record(fields));
                 }
-                return Some(Value::Record(fields));
+                return Some(Value::Record(record.fields.iter()
+                    .map(|field|boundary_value(state,&field.ty,span))
+                    .collect::<Option<Vec<_>>>()?));
             }
             Type::Option(payload) => {
                 let value = boundary_value(state, payload, span)?;
@@ -2036,6 +2074,111 @@ fn owned_roots(state: &State, value: &Value, roots: &mut Vec<usize>) -> bool {
         Value::Some(payload) => owned_roots(state, payload, roots),
         Value::Maybe(Some(payload)) => owned_roots(state, &payload.value, roots),
         _ => true,
+    }
+}
+
+/// Remove only hypothetical obligations for proven-inactive alternatives.
+/// Validate every root before mutation, preserving ordinary uniqueness and
+/// live-storage checks. A value's tag cannot confer authority over unrelated
+/// allocations, even when their physical payload types happen to match.
+fn retire_excluded_enum_payloads(
+    state:&mut State,record:&crate::ir::Record,set:&crate::ir::EnumSubset,
+    fields:&mut [Value],span:Span,
+)->bool{
+    let Some(variants)=&record.enum_payloads else{return false;};
+    if fields.len()!=record.fields.len()||variants.is_empty()||variants.len()>128{return false;}
+    let Some(Value::Int(tag))=fields.first() else{return false;};
+    if !state.variant_facts.possible(state.narrowed(tag)).is_some_and(|p|p&!set.mask==0){return false;}
+    let snapshot=match &tag.symbol{Some(Symbol::Snapshot(id))=>Some(*id),_=>None};
+    let mut roots=Vec::new();
+    let mut retired=Vec::new();
+    let mut cleared=Vec::new();
+    for (case,field) in variants.iter().enumerate(){
+        let Some(index)=*field else{return false;};
+        if index==0{return false;}
+        let Some(payload)=fields.get(index) else{return false;};
+        let first=roots.len();
+        if !owned_roots(state,payload,&mut roots){return false;}
+        if set.mask&(1u128<<case)!=0{continue;}
+        for &root in &roots[first..]{
+            if snapshot.map(|id|(id,case))!=state.enum_boundary_origin(root)
+                ||snapshot.is_none(){return false;}
+            retired.push(root);
+        }
+        cleared.push(index);
+    }
+    for root in retired{
+        state.roots[root].contents=Contents::Invalid(span,"Enum subset excludes this hypothetical payload");
+    }
+    for field in cleared{fields[field]=Value::Unit;}
+    true
+}
+
+#[cfg(test)]
+mod owning_subset_provenance_tests {
+    use super::*;
+    fn fixture()->(State,crate::ir::Record,crate::ir::EnumSubset,Vec<Value>,usize,usize){
+        let mut state=State::new(1);let span=Span::default();
+        state.allocate(span,Contents::Live(Value::Unit)); // dead identity forces a remap
+        let mut tag=Value::Int(Number{min:0,max:2,symbol:None});state.track_number(span,&mut tag);
+        let Value::Int(n)=&tag else{unreachable!()};
+        let Some(Symbol::Snapshot(snapshot))=&n.symbol else{unreachable!()};
+        let snapshot=*snapshot;
+        state.variant_facts.set(n.symbol.as_ref().unwrap(),0b101);
+        let kept=state.heap(span,Value::Int(Number::exact(7)));
+        let excluded=state.heap(span,Value::Int(Number::exact(9)));
+        state.enum_boundary_origins.extend([(kept,snapshot,0),(excluded,snapshot,1)]);
+        let mk=|name:&str,ty|crate::ir::RecordField{name:name.into(),ty,visibility:crate::syntax::Visibility::Export,forward:false};
+        let record=crate::ir::Record::new(crate::ir::RecordDefinition{
+            module:0,name:"test".into(),invariants:vec![],prefix:None,
+            fields:vec![mk("<discriminant>",Type::I32),mk("left",Type::Owner(Box::new(Type::I32))),
+                mk("middle",Type::Owner(Box::new(Type::I32))),mk("right",Type::I32)],
+            unit_enum:false,enum_payloads:Some(vec![Some(1),Some(2),Some(3)]),enum_variant:None,
+            type_args:vec![],tuple:false,scheduled_task:false,c_layout:None,private_layout:None,minimum_align:None,cost:4,
+        });
+        let set=crate::ir::EnumSubset{mask:0b101,names:vec!["Left".into(),"Right".into()]};
+        let fields=vec![tag,Value::Owned(kept),Value::Owned(excluded),Value::Int(Number::exact(3))];
+        (state,record,set,fields,kept,excluded)
+    }
+    #[test]
+    fn retire_only_the_exact_hypothetical_root_after_checked_tag(){
+        let (mut state,record,set,mut fields,keep,remove)=fixture();
+        assert!(retire_excluded_enum_payloads(&mut state,&record,&set,&mut fields,Span::default()));
+        assert!(matches!(state.roots[keep].contents,Contents::Live(_)));
+        assert!(matches!(state.roots[remove].contents,Contents::Invalid(..)));
+        assert!(matches!(fields[2],Value::Unit));
+    }
+    #[test]
+    fn surviving_origin_remaps_and_dead_origin_cannot_reappear(){
+        let (mut state,record,set,fields,_,_)=fixture();
+        state.bind(0,Span::default(),Contents::Live(Value::Record(fields)));
+        state.compact();
+        let root=state.locals[0].unwrap();
+        let Contents::Live(Value::Record(mut fields))=state.roots[root].contents.clone()else{unreachable!()};
+        let Value::Owned(keep)=fields[1] else{unreachable!()};
+        let Value::Owned(remove)=fields[2] else{unreachable!()};
+        assert!(retire_excluded_enum_payloads(&mut state,&record,&set,&mut fields,Span::default()));
+        assert!(matches!(state.roots[keep].contents,Contents::Live(_)));
+        assert!(matches!(state.roots[remove].contents,Contents::Invalid(..)));
+
+        let (mut state,_,_,_,_,_)=fixture();
+        state.compact(); // no value retains the originating tag
+        assert!(state.enum_boundary_origins.is_empty());
+    }
+    #[test]
+    fn invalid_provenance_duplicate_roots_and_unproved_tags_do_not_retire(){
+        for mode in 0..4{
+            let (mut state,record,set,mut fields,keep,remove)=fixture();
+            match mode{
+                0=>state.enum_boundary_origins.retain(|(root,_,_)|*root!=remove),
+                1=>state.enum_boundary_origins.iter_mut().find(|(root,_,_)|*root==remove).unwrap().1=usize::MAX,
+                2=>fields[2]=Value::Owned(keep),
+                _=>{let Value::Int(tag)=&fields[0]else{unreachable!()};state.variant_facts.set(tag.symbol.as_ref().unwrap(),0b111);}
+            }
+            assert!(!retire_excluded_enum_payloads(&mut state,&record,&set,&mut fields,Span::default()));
+            assert!(matches!(state.roots[keep].contents,Contents::Live(_)));
+            assert!(matches!(state.roots[remove].contents,Contents::Live(_)));
+        }
     }
 }
 
@@ -2277,6 +2420,21 @@ impl Checker<'_> {
             "Use 'value is Enum::Variant', a matching arm, or a contract that proves the active variant.",
             vec![],
         );
+        Err(())
+    }
+
+    fn require_enum_subset(&mut self,state:&State,tag:&Number,set:&crate::ir::EnumSubset,span:Span)->Checked<()>{
+        let tag=state.narrowed(tag);
+        let possible=state.variant_facts.possible(tag);
+        if possible.is_some_and(|p|p&!set.mask==0){
+            self.prove("HUE-M099",span);return Ok(());
+        }
+        self.fail(state,"HUE-M099",span,"Enum narrowing needs a proven subset",
+            possible.is_some_and(|p|p&set.mask==0),
+            state.variant_facts.describe(tag).unwrap_or_else(||format!("possible discriminants {}..={}",tag.min,tag.max)),
+            &format!("the active variant belongs to [{}]",set.names.join(", ")),
+            "The active variant can change when the enum is replaced or written through an alias.",
+            "Use a checked disjunction of variant tests, a matching arm, or a contract proving the selected variants.",vec![]);
         Err(())
     }
 
@@ -5987,7 +6145,7 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
         ),
         ExprKind::Deref(inner) => format!("*{}", expression_name(inner, locals)),
         ExprKind::Neg(inner) => format!("-{}", expression_name(inner, locals)),
-        ExprKind::IntCast(inner) => format!("{}({})", expr.ty, expression_name(inner, locals)),
+        ExprKind::IntCast(inner)|ExprKind::EnumRetype(inner) => format!("{}({})", expr.ty, expression_name(inner, locals)),
         ExprKind::Inner(inner) => format!("{}.inner()", expression_name(inner, locals)),
         ExprKind::Len(inner) => format!("{}.len()", expression_name(inner, locals)),
         ExprKind::DataCapacity(inner) => format!("{}.capacity()", expression_name(inner, locals)),
@@ -6581,6 +6739,38 @@ impl Checker<'_> {
         }
     }
     fn eval(&mut self, state: &mut State, expr: &Expr) -> Checked<Value> {
+        let mut value=self.eval_inner(state,expr)?;
+        // A valid statically typed subset at a by-value boundary supplies
+        // its exact discriminant domain. The only new nontrivial conversion
+        // is EnumRetype, which independently proves membership below.
+        // Stored scalar snapshots, not locations, own these facts.
+        if let Type::Record(record)=&expr.ty && let Some(set)=record.enum_subset(){
+            let Value::Record(fields)=&mut value else{
+                self.unsupported(state,expr.span,"Enum subset must carry its parent record");return Err(());
+            };
+            let Some(tag@Value::Int(_))=fields.first_mut() else{
+                self.unsupported(state,expr.span,"Enum subset must carry its numeric discriminant");return Err(());
+            };
+            state.track_number(expr.span,tag);
+            let Value::Int(number)=tag else{unreachable!()};
+            let Some(possible)=state.variant_facts.possible(state.narrowed(number)) else{
+                self.unsupported(state,expr.span,"Enum subset discriminant exceeded its bounded proof domain");return Err(());
+            };
+            let mask=possible&set.mask;
+            if mask==0{
+                self.unsupported(state,expr.span,"Enum subset value conflicts with its declared domain");return Err(());
+            }
+            if let Some(symbol)=&number.symbol{state.variant_facts.set(symbol,mask);}
+            let (min,max)=variant_facts::bounds(mask);
+            if !state.narrow(number,min,max){return Err(());}
+            let narrowed=state.narrowed(number).clone();
+            // A previously unsymbolized exact number needs no state fact.
+            *number=Number{min,max,symbol:narrowed.symbol};
+        }
+        Ok(value)
+    }
+
+    fn eval_inner(&mut self, state: &mut State, expr: &Expr) -> Checked<Value> {
         let at = expr.span;
         if inline_prefix::in_place(&expr.ty) || inline_prefix::data(expr).is_some() {
             self.unsupported(state, at, "The uninitialized tail of an inline buffer cannot be copied. Borrow the record or use a proven prefix view.");
@@ -6971,6 +7161,10 @@ impl Checker<'_> {
                     };
                     self.require_variant(state, &discriminant, 0, &expr.ty, at)?;
                 }
+                if let Some(set)=record.enum_subset(){
+                    let Some(Value::Int(tag))=values.first() else{self.unsupported(state,at,"Enum subset construction requires a discriminant");return Err(());};
+                    self.require_enum_subset(state,tag,set,at)?;
+                }
                 let constructed = Value::Record(values);
                 self.check_record_transfer(state, &expr.ty, &constructed, at)?;
                 Ok(constructed)
@@ -7192,6 +7386,35 @@ impl Checker<'_> {
                     );
                 }
                 Err(())
+            }
+            ExprKind::EnumRetype(inner) => {
+                let (Type::Record(source),Type::Record(target))=(&inner.ty,&expr.ty) else{
+                    self.unsupported(state,at,"Enum refinement requires matching parent records");return Err(());
+                };
+                let owner=inner.ty.needs_drop();
+                if !source.same_enum_representation(target)
+                    ||(source.enum_subset().is_none()&&target.enum_subset().is_none())
+                    ||if owner{!can_transfer_owner(&inner.ty)||!can_transfer_owner(&expr.ty)}
+                        else{!inner.ty.is_copy()||!expr.ty.is_copy()}{
+                    self.unsupported(state,at,"Enum refinement requires identical supported parent layout and ownership");return Err(());
+                }
+                // Existing evaluation takes a non-Copy operand exactly once;
+                // failure cannot publish the resulting move or proof.
+                let mut value=self.eval(state,inner)?;
+                let Value::Record(fields)=&mut value else{
+                    self.unsupported(state,at,"Enum refinement requires its parent's discriminant");return Err(());
+                };
+                let Some(Value::Int(tag))=fields.first() else{
+                    self.unsupported(state,at,"Enum refinement requires a numeric discriminant");return Err(());
+                };
+                if let Some(set)=target.enum_subset(){
+                    self.require_enum_subset(state,tag,set,at)?;
+                    if owner&&!retire_excluded_enum_payloads(state,target,set,fields,at){
+                        self.unsupported(state,at,"Owning enum refinement requires unique live payloads and exact inactive boundary provenance");
+                        return Err(());
+                    }
+                }
+                Ok(value)
             }
             ExprKind::IntCast(inner) => {
                 let number = match self.eval(state, inner)? {
@@ -7574,7 +7797,7 @@ impl Checker<'_> {
                 bindings,
                 condition,
             } => self.ghost(state, bindings, condition),
-            ExprKind::Error => {
+            ExprKind::GpuKernelArtifact(_) | ExprKind::Error => {
                 self.unsupported(state, at, "Typed IR contains an unresolved expression.");
                 Err(())
             }
@@ -8262,6 +8485,7 @@ pub(crate) fn is_read_only(expr: &Expr) -> bool {
         | ExprKind::Comptime(value)
         | ExprKind::Neg(value)
         | ExprKind::IntCast(value)
+        | ExprKind::EnumRetype(value)
         | ExprKind::Not(value)
         | ExprKind::Inner(value)
         | ExprKind::RawIsNull(value)
@@ -11861,6 +12085,7 @@ fn expression_has_no_calls(expr: &Expr) -> bool {
         | ExprKind::PackTraitInline { .. }
         | ExprKind::BorrowTraitInline(_)
         | ExprKind::TraitOwnerData(_)
+        | ExprKind::GpuKernelArtifact(_)
         | ExprKind::CallTrait { .. } => false,
         ExprKind::Subslice { base, start, end } => [base, start, end]
             .into_iter()
@@ -11904,6 +12129,7 @@ fn expression_has_no_calls(expr: &Expr) -> bool {
         | ExprKind::Deref(inner)
         | ExprKind::Neg(inner)
         | ExprKind::IntCast(inner)
+        | ExprKind::EnumRetype(inner)
         | ExprKind::Not(inner)
         | ExprKind::Len(inner)
         | ExprKind::DataCapacity(inner)

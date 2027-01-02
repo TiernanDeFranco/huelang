@@ -382,6 +382,7 @@ fn find_addresses(expr: &Expr, addressed: &mut [bool]) {
         | E::Alloc(value)
         | E::Neg(value)
         | E::IntCast(value)
+        | E::EnumRetype(value)
         | E::Not(value)
         | E::Field(value, _)
         | E::Len(value)

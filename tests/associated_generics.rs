@@ -604,3 +604,407 @@ fn encode_generic<C:Codec>(codec:C,value:&C::Output)->bool{codec.encode(value)}
     fs::write(&main,CROSS_MODULE_CALLER).unwrap();
     f.verify(true);
 }
+
+const BRACKET_OUTPUTS: &str = include_str!("../examples/associated_output_syntax/main.hue");
+
+fn bracket_output_fixture()->Fixture {
+    let f=Fixture::new();
+    for (name,source) in [
+        ("main.hue",BRACKET_OUTPUTS),
+        ("protocol.hue",include_str!("../examples/associated_output_syntax/protocol.hue")),
+        ("bridge.hue",include_str!("../examples/associated_output_syntax/bridge.hue")),
+    ] {fs::write(f.0.join(name),source).unwrap();}
+    f
+}
+
+#[test]
+fn bracketed_outputs_project_and_filter_real_witnesses() {
+    let f=bracket_output_fixture();
+    let valid=f.verify(true);
+    assert_eq!(valid["status"],"VERIFIED");
+    assert_eq!(valid["audit"]["summary"]["unchecked_sites"],0);
+    assert!(f.verify(true)["verification_cache"]["persistent"]["hits"].as_u64().unwrap()>0);
+    for (source, diagnostic) in [
+        (BRACKET_OUTPUTS.replace("exact(&counter)","exact(&wide)"), None),
+        (BRACKET_OUTPUTS.replace("Iter[Item=u32]","Iter[Missing=u32]"), Some("unknown associated output")),
+        (BRACKET_OUTPUTS.replace("Iter[Item=u32]","Iter[Item=u32,Item=u32]"), Some("specified more than once")),
+        (BRACKET_OUTPUTS.replace("impl Iter[u32]","impl Iter[u32,u32]"), Some("too many associated outputs")),
+        (BRACKET_OUTPUTS.replace("impl<T> Pair[Second=u8, First=T]","pub impl<T> Pair[Second=u8, First=T]"), Some("open associated impls remain unscoped")),
+        (format!("{BRACKET_OUTPUTS}\nimpl Iter[u16] for Counter {{fn next(&self)->u16{{1}}}}"), Some("overlapping implementation")),
+        (format!("{BRACKET_OUTPUTS}\ntrait Other[Item]{{pub fn get(&self)->Item;}} impl Other[u32] for Counter{{fn get(&self)->u32{{1}}}}"), Some("ambiguous associated output 'Item'")),
+        (BRACKET_OUTPUTS.replace("Counter[Item]","Counter[Missing]"),Some("no in-scope trait witness")),
+        ("trait Plain { fn value(&self)->u32; } struct Counter{n:u32} impl Plain[u32] for Counter {fn value(&self)->u32{self.n}} fn main(){}".to_owned(),Some("declares no associated outputs")),
+    ] {
+        fs::write(f.0.join("main.hue"),source).unwrap();
+        let invalid=f.verify(false);
+        if let Some(message)=diagnostic {
+            assert!(invalid["diagnostics"].to_string().contains(message),"{message}: {invalid}");
+        }
+    }
+    fs::write(f.0.join("main.hue"),BRACKET_OUTPUTS).unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+}
+
+#[test]
+#[ignore="requires native C tools"]
+fn bracketed_outputs_source_free_native() {
+    let f=bracket_output_fixture();
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from)
+        .unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let executable=f.0.join(if cfg!(windows){"associated-output.exe"}else{"associated-output"});
+    let result=Command::new(cli).current_dir(&f.0).args(["build","main.hue","--backend","c","--release","--out"])
+        .arg(&executable).output().unwrap();
+    assert!(result.status.success(),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
+    for file in ["main.hue","protocol.hue","bridge.hue"] {fs::remove_file(f.0.join(file)).unwrap();}
+    assert_eq!(Command::new(executable).current_dir(&f.0).status().unwrap().code(),Some(0));
+}
+
+const MIXED_OUTPUTS: &str=include_str!("../examples/associated_mixed_witness/main.hue");
+
+#[test]
+fn mixed_trait_application_selects_inputs_before_outputs() {
+    let f=Fixture::new();
+    let entry=f.0.join("main.hue");
+    fs::write(&entry,MIXED_OUTPUTS).unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    assert!(f.verify(true)["verification_cache"]["persistent"]["hits"].as_u64().unwrap()>0);
+    for (source,description) in [
+        (format!("{MIXED_OUTPUTS}\nimpl Graph<u32>[Node=u16] for Counter{{fn node(&self,input:u32)->u16{{1}}}}"),Some("overlapping implementation")),
+        (MIXED_OUTPUTS.replace("let a=get32(&counter);","let a:Counter[Node]=get32(&counter);"),Some("ambiguous associated output")),
+        (MIXED_OUTPUTS.replace("let e=get32(&input);","let e:InputOnly[Node]=get32(&input);"),Some("requires a trait bound specifying the caller input arguments")),
+        (MIXED_OUTPUTS.replace("G:Graph<u16>[Node=u16]","G:Graph<u16>[Node=u32]"),None),
+        (MIXED_OUTPUTS.replace("impl Graph<u32>[Node=u32]","impl Graph[Node=u32]"),Some("needs 1 caller input arguments")),
+        (MIXED_OUTPUTS.replace("fn node(&self,input:u32)->u32 {input}","fn node(&self,input:u16)->u32 {1}"),None),
+    ] {
+        fs::write(&entry,source).unwrap();
+        let invalid=f.verify(false);
+        if let Some(message)=description {
+            assert!(invalid["diagnostics"].to_string().contains(message),"{message}: {invalid}");
+        }
+    }
+    fs::write(&entry,MIXED_OUTPUTS).unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+}
+
+#[test]
+#[ignore="requires native C tools"]
+fn mixed_trait_application_source_free_native() {
+    let f=Fixture::new();
+    fs::write(f.0.join("main.hue"),MIXED_OUTPUTS).unwrap();
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from)
+        .unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let executable=f.0.join(if cfg!(windows){"mixed-output.exe"}else{"mixed-output"});
+    let result=Command::new(cli).current_dir(&f.0).args(["build","main.hue","--backend","c","--release","--out"])
+        .arg(&executable).output().unwrap();
+    assert!(result.status.success(),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
+    fs::remove_file(f.0.join("main.hue")).unwrap();
+    assert_eq!(Command::new(executable).current_dir(&f.0).status().unwrap().code(),Some(0));
+}
+
+fn scoped_output_fixture()->Fixture {
+    let f=Fixture::new();
+    let example=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/associated_scoped_witness");
+    for name in ["main.hue","protocol.hue","model.hue","a.hue","b.hue","selected_b.hue"] {
+        fs::copy(example.join(name),f.0.join(name)).unwrap();
+    }
+    f
+}
+
+#[test]
+fn scoped_associated_outputs_never_select_by_output_constraint() {
+    let f=scoped_output_fixture();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    let app=f.0.join("main.hue");
+    let controls=[
+        ("use protocol::{Graph,get,get32};use model::Counter;use a as A;use b as B;fn main(){let c=Counter{value:0};let x=get32(&c);}","matches more than one implementation"),
+        ("use protocol::{Graph,get32};use model::Counter;use a as A;use b as B;use impl B::Graph<u32> for Counter;fn main(){let c=Counter{value:0};let x=get32(&c);}","selected implementation does not satisfy"),
+        ("use protocol::{Graph,get32};use model::Counter;use a as A;use b as B;use impl B::Graph<u32>[Node=u32] for Counter;fn main(){}","selected implementation does not satisfy"),
+        ("use protocol::{Graph,get32};use model::Counter;use b as B;use a::marker as hidden_marker;fn main(){let c=Counter{value:0};let x=get32(&c);}","selected implementation does not satisfy"),
+        ("use protocol::Graph;use model::Counter;use a as A;use b as B;fn main(){let x:Counter[Node]=7;}","ambiguous"),
+        ("use protocol::{Graph,get32};use model::Counter;use a as A;use b as B;use impl A::Graph<u32> for Counter;use impl B::Graph<u32> for Counter;fn main(){}","use impl selection"),
+    ];
+    for (source,expected) in controls {
+        fs::write(&app,source).unwrap();let rejected=f.verify(false);
+        assert!(rejected["diagnostics"].to_string().contains(expected),"{expected}: {rejected}");
+    }
+    // Same owner and caller input is an overlap regardless of output choice.
+    let provider=f.0.join("a.hue");
+    let prior=fs::read_to_string(&provider).unwrap();
+    fs::write(&provider,format!("{prior}\npub impl Graph<u32>[Node=u16] for Counter {{fn node(&self,input:u32)->u16{{1}}}}")).unwrap();
+    fs::write(&app,"use protocol::Graph;use a as A;fn main(){}").unwrap();
+    let overlap=f.verify(false);
+    assert!(overlap["diagnostics"].to_string().contains("overlapping implementation"),"{overlap}");
+}
+
+#[test]
+#[ignore="requires native C tools"]
+fn scoped_associated_outputs_source_free_native() {
+    let f=scoped_output_fixture();
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let executable=f.0.join(if cfg!(windows){"scoped-output.exe"}else{"scoped-output"});
+    let output=Command::new(cli).current_dir(&f.0).args(["build","main.hue","--backend","c","--release","--out"]).arg(&executable).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    for name in ["main.hue","protocol.hue","model.hue","a.hue","b.hue","selected_b.hue"] {fs::remove_file(f.0.join(name)).unwrap();}
+    assert_eq!(Command::new(executable).current_dir(&f.0).status().unwrap().code(),Some(0));
+}
+
+fn constrained_output_fixture()->Fixture {
+    let f=Fixture::new();
+    let example=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/associated_output_constraints");
+    for name in ["main.hue","protocol.hue"]{fs::copy(example.join(name),f.0.join(name)).unwrap();}
+    f
+}
+
+#[test]
+fn declared_output_defaults_inference_and_bounds_use_actual_types(){
+    let f=constrained_output_fixture();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    let app=f.0.join("main.hue");
+    let controls=[
+        ("trait Maker[Item:Copy]{fn tag(&self)->u32;} struct Counter{value:u32} struct Owned{value:@u32} impl Maker[Owned] for Counter{fn tag(&self)->u32{1}} fn main(){}","violates declared Copy bound"),
+        ("trait Marker{fn tag(&self)->u32;} trait Maker[Item:Marker]{fn tag(&self)->u32;} struct Counter{value:u32} impl Maker[u32] for Counter{fn tag(&self)->u32{1}} fn main(){}","violates declared bound"),
+        ("trait Maker[Item:Missing]{fn tag(&self)->u32;} fn main(){}","bound is not a visible trait"),
+        ("trait Maker[Item]{fn tag(&self)->u32;} struct Counter{value:u32} impl Maker[_] for Counter{fn tag(&self)->u32{1}} fn main(){}","cannot infer associated output"),
+        ("trait Maker[Item]{fn first(&self)->Item;fn second(&self)->Item;} struct Counter{value:u32} impl Maker[_] for Counter{fn first(&self)->u32{1}fn second(&self)->u16{1}} fn main(){}","conflicting associated output types"),
+        ("trait Maker[A=B,B=A]{fn tag(&self)->u32;} struct Counter{value:u32} impl Maker for Counter{fn tag(&self)->u32{1}} fn main(){}","cyclic or unresolved default"),
+        ("trait Inner<T>[Out]{fn make(&self,t:T)->Out;} trait Maker[Item:Inner<u32>[Out=u32]]{fn tag(&self)->u32;} struct Counter{value:u32} impl Inner<u32>[Out=u16] for Counter{fn make(&self,t:u32)->u16{1}} impl Maker[Counter] for Counter{fn tag(&self)->u32{1}} fn main(){}","violates declared bound"),
+    ];
+    for (source,expected) in controls {
+        fs::write(&app,source).unwrap();let rejected=f.verify(false);
+        assert!(rejected["diagnostics"].to_string().contains(expected),"{expected}: {rejected}");
+    }
+}
+
+#[test]
+fn associated_output_trait_bound_uses_selected_provider_before_output_equality(){
+    let f=scoped_output_fixture();let app=f.0.join("main.hue");
+    let source="use protocol::Graph;use model::Counter;use a as A;use b as B;use impl B::Graph<u32> for Counter;trait Holder[Item:Graph<u32>[Node=u16]]{fn tag(&self)->u32;}struct HolderType{value:u32}impl Holder[Counter] for HolderType{fn tag(&self)->u32{1}}fn main(){}";
+    fs::write(&app,source).unwrap();assert_eq!(f.verify(true)["status"],"VERIFIED");
+    fs::write(&app,source.replace("use impl B::Graph","use impl A::Graph")).unwrap();
+    let wrong=f.verify(false);assert!(wrong["diagnostics"].to_string().contains("violates declared bound"),"{wrong}");
+    fs::write(&app,source.replace("use impl B::Graph<u32> for Counter;","")).unwrap();
+    let ambiguous=f.verify(false);assert!(ambiguous["diagnostics"].to_string().contains("matches more than one implementation"),"{ambiguous}");
+}
+
+#[test]
+#[ignore="requires native C tools"]
+fn declared_output_defaults_inference_source_free_native(){
+    let f=constrained_output_fixture();
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let executable=f.0.join(if cfg!(windows){"constrained-output.exe"}else{"constrained-output"});
+    let output=Command::new(cli).current_dir(&f.0).args(["build","main.hue","--backend","c","--release","--out"]).arg(&executable).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    for name in ["main.hue","protocol.hue"]{fs::remove_file(f.0.join(name)).unwrap();}
+    assert_eq!(Command::new(executable).current_dir(&f.0).status().unwrap().code(),Some(0));
+}
+
+fn input_parameter_fixture()->Fixture {
+    let f=Fixture::new();
+    let example=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/trait_input_parameters");
+    for name in ["main.hue","protocol.hue"]{fs::copy(example.join(name),f.0.join(name)).unwrap();}
+    f
+}
+#[test]
+fn named_and_default_caller_inputs_select_exact_applications_and_validate_bounds(){
+    let f=input_parameter_fixture();assert_eq!(f.verify(true)["status"],"VERIFIED");
+    let app=f.0.join("main.hue");let valid=fs::read_to_string(&app).unwrap();
+    let controls=[
+        (valid.replace("Convert<Input=u16>[Out=u16]","Convert<Unknown=u16>[Out=u16]"),"unknown named or excessive caller input"),
+        (valid.replace("Convert<Input=u16>[Out=u16]","Convert<Input=u16,Input=u32>[Out=u16]"),"specified more than once"),
+        ("trait Plain<Input:Copy>{fn tag(&self)->u32;} struct Counter{value:u32} impl Plain for Counter{fn tag(&self)->u32{1}}fn main(){}".to_owned(),"needs 1 caller input arguments"),
+        ("trait Plain<Input:Copy>{fn tag(&self)->u32;} struct Counter{value:u32} struct Owned{value:@u32} impl Plain<Owned> for Counter{fn tag(&self)->u32{1}}fn main(){}".to_owned(),"caller input 'Input' violates declared Copy bound"),
+        ("trait Marker{fn tag(&self)->u32;} trait Plain<Input:Marker>[Out=u32]{fn tag(&self)->Out;} struct Counter{value:u32} impl Plain<u32> for Counter{fn tag(&self)->u32{1}}fn main(){}".to_owned(),"caller input 'Input' (u32) violates declared bound"),
+        ("trait Plain<A=B,B=A>{fn tag(&self)->u32;} struct Counter{value:u32} impl Plain for Counter{fn tag(&self)->u32{1}}fn main(){}".to_owned(),"cyclic/unresolved default"),
+        ("trait Plain<Input=Out>[Out=u32]{fn tag(&self)->u32;} struct Counter{value:u32} impl Plain for Counter{fn tag(&self)->u32{1}}fn main(){}".to_owned(),"cyclic/unresolved default"),
+        ("trait Plain<Input:Missing>{fn tag(&self)->u32;} fn main(){}".to_owned(),"bound is not a visible trait"),
+    ];
+    for (source,expected) in controls{
+        fs::write(&app,source).unwrap();let rejected=f.verify(false);assert!(rejected["diagnostics"].to_string().contains(expected),"{expected}: {rejected}");
+    }
+}
+#[test]
+fn named_caller_input_use_impl_preserves_scoped_witness(){
+    let f=scoped_output_fixture();let app=f.0.join("main.hue");let valid=fs::read_to_string(&app).unwrap();
+    fs::write(&app,valid.replace("A::Graph<u32>[Node=u32]","A::Graph<Input=u32>[Node=u32]")).unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    let protocol=f.0.join("protocol.hue");let source=fs::read_to_string(&protocol).unwrap();
+    fs::write(&protocol,source.replace("trait Graph<Input>","trait Graph<Input=u32>")).unwrap();
+    fs::write(&app,valid.replace("A::Graph<u32>[Node=u32]","A::Graph[Node=u32]")).unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+}
+#[test]
+#[ignore="requires native C tools"]
+fn named_default_caller_inputs_source_free_native(){
+    let f=input_parameter_fixture();
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let executable=f.0.join(if cfg!(windows){"input-parameters.exe"}else{"input-parameters"});
+    let output=Command::new(cli).current_dir(&f.0).args(["build","main.hue","--backend","c","--release","--out"]).arg(&executable).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    for name in ["main.hue","protocol.hue"]{fs::remove_file(f.0.join(name)).unwrap();}
+    assert_eq!(Command::new(executable).current_dir(&f.0).status().unwrap().code(),Some(0));
+}
+
+#[test]
+fn trait_parameter_defaults_and_bound_types_cannot_capture_other_module_names(){
+    let f=input_parameter_fixture();let app=f.0.join("main.hue");let protocol=f.0.join("protocol.hue");
+    // Declaration-local aliases are legitimate evidence, not caller names.
+    fs::write(&protocol,"pub struct Actual{pub value:u32}type Local=Actual;pub trait Marker<Input>{pub fn tag(&self)->u32;}pub trait Source[Item=Local]{pub fn make(&self)->Item;}pub trait Factory<Input=Local>{pub fn make(&self,input:Input)->Input;}pub trait Checked[Item:Marker<Local>]{pub fn tag(&self)->u32;}").unwrap();
+    fs::write(&app,"use protocol::{Source,Factory,Marker,Checked};struct Local{other:u8}struct Counter{value:u32}impl Source for Counter{fn make(&self)->protocol::Actual{protocol::Actual{value:7}}}impl Factory for Counter{fn make(&self,input:protocol::Actual)->protocol::Actual{input}}impl Marker<protocol::Actual> for Counter{fn tag(&self)->u32{1}}impl Checked[Counter] for Counter{fn tag(&self)->u32{7}}fn main(){}").unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    for declaration in [
+        "pub trait Source<Input=Missing>{pub fn tag(&self)->u32;}",
+        "pub trait Source[Item=Missing]{pub fn tag(&self)->u32;}",
+    ]{
+        fs::write(&protocol,declaration).unwrap();
+        fs::write(&app,"use protocol::Source;struct Missing{value:u32}struct Counter{value:u32}impl Source for Counter{fn tag(&self)->u32{7}}fn main(){}").unwrap();
+        let rejected=f.verify(false);assert!(rejected["diagnostics"].to_string().contains("unknown type 'Missing' in its declaration scope"),"{rejected}");
+        fs::write(&app,"use protocol::Source;fn main(){}").unwrap();
+        let unused=f.verify(false);assert!(unused["diagnostics"].to_string().contains("unknown type 'Missing' in its declaration scope"),"{unused}");
+    }
+    fs::write(&protocol,"pub trait Marker<Input>{pub fn tag(&self)->u32;}pub trait Source[Item:Marker<Missing>]{pub fn tag(&self)->u32;}").unwrap();
+    fs::write(&app,"use protocol::{Source,Marker};struct Missing{value:u32}struct Counter{value:u32}impl Marker<Missing> for Counter{fn tag(&self)->u32{1}}impl Source[Counter] for Counter{fn tag(&self)->u32{7}}fn main(){}").unwrap();
+    let rejected=f.verify(false);assert!(rejected["diagnostics"].to_string().contains("unknown type 'Missing' in its declaration scope"),"{rejected}");
+    // A type parameter is not a nominal generic type constructor.
+    fs::write(&protocol,"pub trait Source<T,Input=T<u32>>{pub fn tag(&self)->u32;}").unwrap();
+    fs::write(&app,"use protocol::Source;struct T<X>{value:X}struct Counter{value:u32}impl Source<u16> for Counter{fn tag(&self)->u32{7}}fn main(){}").unwrap();
+    let rejected=f.verify(false);
+    assert!(rejected["diagnostics"].to_string().contains("unknown type 'T' in its declaration scope"),"{rejected}");
+}
+
+#[test]
+fn associated_default_projection_uses_declaration_scope_or_exact_parameter_bound(){
+    let f=input_parameter_fixture();let app=f.0.join("main.hue");let protocol=f.0.join("protocol.hue");
+    let consumer="use protocol::{Base,Source};trait Local[Out]{fn get(&self)->Out;}impl Local[u32] for Base{fn get(&self)->u32{self.value}}struct Counter{value:u32}impl Source for Counter{fn make(&self)->u32{7}}fn main(){}";
+    fs::write(&protocol,"pub struct Base{pub value:u32}pub trait Source[Item=Base[Out]]{pub fn make(&self)->Item;}").unwrap();
+    fs::write(&app,consumer).unwrap();
+    let rejected=f.verify(false);assert!(rejected["diagnostics"].to_string().contains("no in-scope trait in its declaration scope"),"{rejected}");
+    // A real declaration-local trait supplies its output. The caller's
+    // independent same-named output trait is not a competing witness.
+    fs::write(&protocol,"pub struct Base{pub value:u32}pub trait Declared[Out]{pub fn get(&self)->Out;}impl Declared[u32] for Base{fn get(&self)->u32{self.value}}pub trait Source[Item=Base[Out]]{pub fn make(&self)->Item;}").unwrap();
+    fs::write(&app,consumer.replace("Local[u32]","Local[u16]").replace("fn get(&self)->u32{self.value}","fn get(&self)->u16{1}")).unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    // The selected exported provider can be visible only to the
+    // declaration module, not to the implementor consuming its default.
+    fs::write(&protocol,"pub struct Base{pub value:u32}pub trait Declared[Out]{pub fn get(&self)->Out;}").unwrap();
+    fs::write(f.0.join("scope_provider.hue"),"use protocol::{Base,Declared};pub impl Declared[u32] for Base{fn get(&self)->u32{self.value}}").unwrap();
+    fs::write(f.0.join("scope_decl.hue"),"use protocol::{Base,Declared};use scope_provider as P;use impl P::Declared for Base;pub trait Source[Item=Base[Out]]{pub fn make(&self)->Item;}").unwrap();
+    fs::write(&app,consumer.replace("use protocol::{Base,Source};","use protocol::Base;use scope_decl::Source;").replace("Local[u32]","Local[u16]").replace("fn get(&self)->u32{self.value}","fn get(&self)->u16{1}")).unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    // A parameter's own interface determines its projection; an unrelated
+    // output with the same name cannot overcome that selection.
+    fs::write(&protocol,"pub trait Declared[Out]{pub fn get(&self)->Out;}pub trait Source<Input:Declared>[Item=Input[Out]]{pub fn make(&self)->Item;}").unwrap();
+    fs::write(&app,"use protocol::{Declared,Source};struct Base{value:u32}struct Counter{value:u32}impl Declared[u32] for Base{fn get(&self)->u32{self.value}}trait Other[Out]{fn get(&self)->Out;}impl Other[u16] for Base{fn get(&self)->u16{1}}impl Source<Base> for Counter{fn make(&self)->u32{7}}fn main(){}").unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+}
+
+fn trait_where_fixture()->Fixture {
+    let f=Fixture::new();
+    let example=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/trait_where_constraints");
+    for name in ["main.hue","protocol.hue"]{fs::copy(example.join(name),f.0.join(name)).unwrap();}
+    f
+}
+#[test]
+fn trait_and_impl_where_constraints_check_actual_witnesses(){
+    let f=trait_where_fixture();assert_eq!(f.verify(true)["status"],"VERIFIED");
+    let app=f.0.join("main.hue");
+    let controls=[
+        ("trait Ready{fn ready(&self)->u32;}trait Plain{fn tag(&self)->u32;}struct C{value:u32}impl Plain for C where Self:Ready{fn tag(&self)->u32{1}}fn main(){}","implementation where predicate"),
+        ("trait Plain where Self:Copy{fn tag(&self)->u32;}struct Owned{value:@u32}impl Plain for Owned{fn tag(&self)->u32{1}}fn main(){}","trait where predicate violates declared Copy bound"),
+        ("trait A{fn tag(&self)->u32;}struct C{value:u32}impl A for C where Self:A{fn tag(&self)->u32{1}}fn main(){}","cyclic implementation"),
+        ("trait A{fn a(&self)->u32;}trait B{fn b(&self)->u32;}struct C{value:u32}impl A for C where Self:B{fn a(&self)->u32{1}}impl B for C where Self:A{fn b(&self)->u32{1}}fn main(){}","cyclic implementation"),
+        ("trait Wrap[Out]{fn tag(&self)->u32;}struct Boxed<T>{value:T}struct Owned{value:@u32}impl<T:Copy> Wrap[T] for Boxed<T>{fn tag(&self)->u32{1}}fn read(x:&Boxed<Owned>)->u32{x.tag()}fn main(){}","implementation parameter 'T' violates declared Copy bound"),
+        ("trait Wrap[Out]{fn tag(&self)->u32;}struct C{value:u32}impl<T=U,U=T> Wrap[T] for C{fn tag(&self)->u32{1}}fn read(x:&C)->u32{x.tag()}fn main(){}","cyclic or unresolved implementation parameter default"),
+        ("trait A[Item]{fn a(&self)->Item;}trait B[Item]{fn b(&self)->Item;}trait Holder<Input>[Out=Input[Item]]where Input:A,Input:B{fn make(&self)->Out;}struct C{value:u32}impl A[u32] for C{fn a(&self)->u32{1}}impl B[u16] for C{fn b(&self)->u16{1}}impl Holder<C> for C{fn make(&self)->u32{1}}fn main(){}","ambiguous associated output 'Item' across declared parameter bounds"),
+        ("trait A where Missing:Copy{fn tag(&self)->u32;}fn main(){}","unknown type 'Missing'"),
+        ("enum Shape{Circle{radius:f32},Rect{width:f32}}trait Area{fn area(&self)->f32;}impl Area for Shape where Self:Copy{fn area(&self:Shape::Circle)->f32{self.radius}fn area(&self:Shape::Rect)->f32{self.width}}fn main(){}","grouped variant implementation need standalone"),
+        ("trait Wrap[Out]{fn tag(&self)->u32;}struct Boxed<T>{value:T}impl<T:Copy> Wrap[T] for Boxed<T>{fn tag(&self)->u32{1}}impl<T> Wrap[T] for Boxed<T> where T:Copy{fn tag(&self)->u32{2}}fn read(x:&Boxed<u32>)->u32{x.tag()}fn main(){}","overlapping implementation"),
+    ];
+    for (source,expected) in controls{
+        fs::write(&app,source).unwrap();let rejected=f.verify(false);
+        assert!(rejected["diagnostics"].to_string().contains(expected),"{expected}: {rejected}");
+    }
+    // Recursive unconditional associated obligations remain distinct from
+    // a conditional implementation that attempts to prove its own premise.
+    fs::write(&app,"trait Loop[Item:Loop]{fn tag(&self)->u32;}struct C{value:u32}impl Loop[C] for C{fn tag(&self)->u32{1}}fn main(){}").unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    fs::write(&app,"enum Shape{Circle{radius:f32}}trait Area{fn area(&self)->f32;}impl Area for Shape::Circle where Self:Copy{fn area(&self)->f32{self.radius}}fn main(){}").unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    let subset="enum Shape{Circle{radius:f32},Rect{width:f32},Idle}trait Area where Shape[Circle]:Copy,Shape[Circle,Rect]:Copy{fn area(&self)->f32;}struct C{value:f32}impl Area for C{fn area(&self)->f32{self.value}}fn main(){}";
+    fs::write(&app,subset).unwrap();assert_eq!(f.verify(true)["status"],"VERIFIED");
+    fs::write(&app,subset.replace("Shape[Circle]:Copy","Shape[Missing]:Copy")).unwrap();
+    let rejected=f.verify(false);assert!(rejected["diagnostics"].to_string().contains("Missing"),"{rejected}");
+}
+#[test]
+#[ignore="requires native C tools"]
+fn trait_where_constraints_source_free_native(){
+    let f=trait_where_fixture();
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let executable=f.0.join(if cfg!(windows){"trait-where.exe"}else{"trait-where"});
+    let output=Command::new(cli).current_dir(&f.0).args(["build","main.hue","--backend","c","--release","--out"]).arg(&executable).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    for name in ["main.hue","protocol.hue"]{fs::remove_file(f.0.join(name)).unwrap();}
+    assert_eq!(Command::new(executable).current_dir(&f.0).status().unwrap().code(),Some(0));
+}
+
+fn pair_associated_fixture()->Fixture {
+    let f=Fixture::new();
+    let example=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pair_associated_bounds");
+    for name in ["main.hue","protocol.hue","model.hue","a.hue","b.hue"]{fs::copy(example.join(name),f.0.join(name)).unwrap();}
+    f
+}
+#[test]
+fn independent_pair_bounds_select_both_input_applications_before_output_equality(){
+    let f=pair_associated_fixture();assert_eq!(f.verify(true)["status"],"VERIFIED");
+    let app=f.0.join("main.hue");let valid=fs::read_to_string(&app).unwrap();
+    for (source,expected) in [
+        (valid.replace("use impl A::Graph<u32> for Counter;",""),"first generic trait bound"),
+        (valid.replace("use impl A::Graph<u32> for Counter;","use impl B::Graph<u32> for Counter;"),"does not satisfy its associated output constraint"),
+        (valid.replace("use impl A::Graph<u16> for Counter;",""),"second generic trait bound"),
+        (valid.replace("use impl A::Graph<u16> for Counter;","use impl B::Graph<u16> for Counter;"),"does not satisfy its associated output constraint"),
+        (valid.replace("use impl A::Graph<u32> for Counter;","use impl B::Graph<u32> for Counter;").replace("use impl A::Graph<u16> for Counter;",""),"second generic trait bound"),
+    ]{
+        fs::write(&app,source).unwrap();let rejected=f.verify(false);assert!(rejected["diagnostics"].to_string().contains(expected),"{expected}: {rejected}");
+    }
+    fs::write(&app,"use protocol::both;use model::Counter;use b as B;use a::marker;fn main(){let c=Counter{value:0};let p=both(c,c);}").unwrap();
+    // Load A without importing its provider module; the visible B's output
+    // constraints cannot choose the hidden A.
+    let provider=f.0.join("a.hue");let src=fs::read_to_string(&provider).unwrap();fs::write(&provider,format!("{src}
+pub fn marker()->u32{{1}}")).unwrap();
+    let rejected=f.verify(false);assert!(rejected["diagnostics"].to_string().contains("does not satisfy its associated output constraint"),"{rejected}");
+    // Even with no output-valid executable pair, keep the selected witness
+    // constraint error rather than silently reporting only missing functions.
+    fs::write(&app,"use protocol::both;use model::Counter;use b as B;fn main(){let c=Counter{value:0};let p=both(c,c);}").unwrap();
+    let rejected=f.verify(false);assert!(rejected["diagnostics"].to_string().contains("does not satisfy its associated output constraint"),"{rejected}");
+}
+#[test]
+#[ignore="requires native C tools"]
+fn independent_pair_associated_bounds_source_free_native(){
+    let f=pair_associated_fixture();
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let executable=f.0.join(if cfg!(windows){"pair-bounds.exe"}else{"pair-bounds"});
+    let output=Command::new(cli).current_dir(&f.0).args(["build","main.hue","--backend","c","--release","--out"]).arg(&executable).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    for name in ["main.hue","protocol.hue","model.hue","a.hue","b.hue"]{fs::remove_file(f.0.join(name)).unwrap();}
+    assert_eq!(Command::new(executable).current_dir(&f.0).status().unwrap().code(),Some(0));
+}
+
+#[test]
+fn unused_associated_template_validates_dependent_signature_without_actual_witness(){
+    let f=Fixture::new();let app=f.0.join("main.hue");
+    let single="trait Iter[Item]{fn next(&self)->Item;} fn get<I:Iter>(value:&I)->I[Item]{value.next()} fn main(){}";
+    let pair="trait Graph<Input>[Node]{fn node(self,input:Input)->Node;} fn both<A:Graph<u32>[Node=u32],B:Graph<u16>[Node=u16]>(a:A,b:B)->(A[Node],B[Node]){(a.node(7),b.node(11))} fn main(){}";
+    for valid in [single.to_owned(),single.replace("I[Item]","I::Item"),pair.to_owned()] {
+        fs::write(&app,valid).unwrap();assert_eq!(f.verify(true)["status"],"VERIFIED");
+    }
+    for invalid in [
+        single.replace("I[Item]","I[Missing]"),
+        single.replace("I[Item]","I::Missing"),
+        single.replace("I[Item]","J[Item]"),
+        single.replace("I[Item]","UnknownType"),
+        pair.replace("B[Node]","B[Missing]"),
+        "trait Iter[Item]{fn next(&self)->Item;} trait Other[Item]{fn other(&self)->Item;} fn get<I:Iter>(value:&I)->Other::Item<I>{value.next()} fn main(){}".to_owned(),
+        "trait Iter[Item]{fn next(&self)->Item;} fn get<I:Iter,J:Copy>(value:&I)->J[Item]{value.next()} fn main(){}".to_owned(),
+    ] {
+        fs::write(&app,invalid).unwrap();let result=f.verify(false);assert_eq!(result["status"],"REJECTED","{result}");assert!(!result["diagnostics"].as_array().unwrap().is_empty(),"{result}");
+    }
+}

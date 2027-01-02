@@ -1,0 +1,24 @@
+//! Allocation-free portable native noncryptographic helpers. No OS/provider
+//! resources, no retained pointers. The public value states live in Hue.
+use C "native.c";
+
+pub trusted ffi fn fnv_extend(state:u64,bytes:&[u8])->u64
+    symbol:"hue_std_hash_fnv1a64_extend"
+    effects:[Read(bytes)];
+
+#[abi(C)]
+pub struct NativeMurmur32 {
+    pub state:u32,
+    pub tail:u32,
+    pub used:u32,
+    pub length:u32,
+}
+pub trusted ffi fn murmur_extend(state:u32,tail:u32,used:u32,length:u32,bytes:&[u8])->NativeMurmur32
+    symbol:"hue_std_hash_murmur3_32_extend"
+    req:[used<=3]
+    effects:[Read(bytes)];
+
+pub trusted ffi fn murmur_words(data:&[u32],output:&mut[u32])->u8
+    symbol:"hue_std_hash_murmur3_32_words"
+    req:[data.len()==output.len(),Disjoint(data,data.len(),output,output.len())]
+    effects:[Read(data),Write(output)];

@@ -390,7 +390,7 @@ fn refused_cache_prune_preserves_unrelated_file() {
 fn clean_and_session_checks_agree() {
     let project = Fixture::new(
         "fn get(items: &[i32], i: usize) -> i32 { items[i] }
-         fn main() -> i32 { let items = [5, 6]; let i = #index[]; get(&items, i) }
+         fn main() -> i32 { let items = [5, 6]; let i = #index(); get(&items, i) }
          fn index() -> usize { 1 }",
     );
     let check = |flags: &[&str]| {

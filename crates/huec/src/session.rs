@@ -229,6 +229,7 @@ pub struct Session {
     std_snapshot: Option<LibrarySnapshot>,
     proof_cache_path: Option<PathBuf>,
     shared_proof_cache: bool,
+    adaptive_default_shared: bool,
     proof_cache_budget: Option<usize>,
     verification_jobs: Option<usize>,
     detailed_timings: bool,
@@ -347,12 +348,21 @@ impl Session {
     pub fn set_proof_cache_path(&mut self, path: PathBuf) {
         self.proof_cache_path = Some(path);
         self.shared_proof_cache = false;
+        self.adaptive_default_shared = false;
     }
 
     /// Use a trusted shared cache snapshot instead of a project-local snapshot.
     pub fn set_shared_proof_cache_path(&mut self, path: PathBuf) {
         self.proof_cache_path = Some(path);
         self.shared_proof_cache = true;
+        self.adaptive_default_shared = false;
+    }
+
+    /// Automatic shared-cache admission for a one-shot CLI check. Explicit
+    /// persistent/shared cache setters retain their previous semantics.
+    pub fn set_default_shared_proof_cache_path(&mut self,path:PathBuf){
+        self.set_shared_proof_cache_path(path);
+        self.adaptive_default_shared=true;
     }
 
     pub fn set_proof_cache_budget(&mut self, bytes: usize) {
@@ -889,10 +899,23 @@ impl Session {
         let mut inferred_contracts = vec![None; functions.len()];
         let mut summaries = Summaries::new(functions.len());
         let mut cache = CacheStats::default();
+        // Cache admission is a performance decision only: no report or
+        // verification authority is derived from this syntactic class.
+        // Restrict it to automatic one-shot CLI checks so explicit cache
+        // experiments and the ordinary in-process proof cache are unchanged.
+        let skip_cheap=if self.adaptive_default_shared&&self.shared_proof_cache&&self.one_shot
+            &&!self.explain_cache&&self.proof_cache_path.is_some()&&project.statics.is_empty(){
+            functions.iter().enumerate().map(|(id,f)|
+                !eligible[id]&&!deferred.contains(&id)&&!unavailable.contains(&id)&&cheap_shared_body(f)
+            ).collect::<Vec<_>>()
+        }else{Vec::new()};
+        let cheap_count=skip_cheap.iter().filter(|&&skip|skip).count();
+        let bypass_disk=cheap_count>0&&functions.iter().enumerate().all(|(id,f)|
+            skip_cheap[id]||deferred.contains(&id)||unavailable.contains(&id)||f.signature.foreign.is_some());
         let mut disk = self
             .proof_cache_path
             .as_deref()
-            .filter(|_| project.statics.is_empty())
+            .filter(|_| project.statics.is_empty()&&!bypass_disk)
             .map(|path| {
                 let budget = self.proof_cache_budget.unwrap_or(DEFAULT_PROOF_CACHE_BYTES);
                 if self.shared_proof_cache {
@@ -949,6 +972,7 @@ impl Session {
                 let signatures = &signatures;
                 let summaries = &summaries.completed;
                 let eligible = &eligible;
+                let skip_cheap=&skip_cheap;
                 Some(std::thread::scope(|scope| {
                     let mut tasks = Vec::new();
                     for group in ids.chunks(chunk) {
@@ -957,7 +981,8 @@ impl Session {
                             group
                                 .iter()
                                 .map(|&id| {
-                                    if deferred.contains(&id) || unavailable.contains(&id) {
+                                    if deferred.contains(&id) || unavailable.contains(&id)
+                                        ||skip_cheap.get(id).copied().unwrap_or(false) {
                                         return None;
                                     }
                                     persistent::fingerprint(
@@ -994,6 +1019,7 @@ impl Session {
                 }
                 let function = &functions[id];
                 let fingerprint = precomputed.unwrap_or_else(|| {
+                    if skip_cheap.get(id).copied().unwrap_or(false){return None;}
                     fingerprint_configuration
                         .as_ref()
                         .and_then(|configuration| {
@@ -1316,6 +1342,7 @@ impl Session {
         }
         let persistent_cache = disk.map(|mut disk| {
             disk.stats.fingerprint_workers = fingerprint_workers;
+            disk.stats.skipped_cheap=cheap_count;
             for (id, fingerprint) in fingerprints
                 .expect("configured proof fingerprints")
                 .into_iter()
@@ -1330,7 +1357,12 @@ impl Session {
                 }
             }
             disk.finish()
-        });
+        }).or_else(|| bypass_disk.then(||PersistentCacheStats{
+            status:"bypassed_cheap",
+            budget_bytes:self.proof_cache_budget.unwrap_or(DEFAULT_PROOF_CACHE_BYTES).min(DEFAULT_PROOF_CACHE_BYTES),
+            skipped_cheap:cheap_count,
+            ..PersistentCacheStats::default()
+        }));
         cache_time += snapshot_start.elapsed();
         ProjectVerification {
             reports: reports.into_iter().map(Option::unwrap).collect(),
@@ -1767,6 +1799,65 @@ struct FunctionProof {
 }
 
 const MAX_INFERRED_REQUIREMENTS: usize = 8;
+
+/// The narrow first admission class is demonstrably bounded: no inputs,
+/// calls, control-flow splits, references, owners, effects, contracts or
+/// static/staged work. Small scalar expressions are still fully verified on
+/// every one-shot check; being cheap grants absolutely no proof facts.
+fn cheap_shared_body(f:&Function)->bool{
+    use crate::{ir::{ExprKind as E,InstrKind as I,Terminator as T,Type,IntBitsOp},syntax::{AllocationEffect,BinOp}};
+    fn scalar(ty:&Type)->bool{
+        matches!(ty,Type::Unit|Type::Bool|Type::Char)||matches!(ty,Type::Int(i) if i.bits<=64)
+    }
+    fn expression(e:&Expr,budget:&mut usize)->bool{
+        let Some(left)=budget.checked_sub(1) else{return false;};
+        *budget=left;
+        if !scalar(&e.ty){return false;}
+        match &e.kind{
+            E::Int(_)|E::Bool(_)|E::Char(_)|E::Unit|E::Local(_)=>true,
+            E::Binary(BinOp::Add|BinOp::Sub|BinOp::Mul,a,b)|
+            E::IntBits(IntBitsOp::WrapAdd|IntBitsOp::WrapSub|IntBitsOp::WrapMul|
+                IntBitsOp::And|IntBitsOp::Or|IntBitsOp::Xor,a,b)=>expression(a,budget)&&expression(b,budget),
+            _=>false,
+        }
+    }
+    let sig=&f.signature;
+    if !sig.params.is_empty()||!scalar(&sig.ret)||sig.type_params!=0
+        ||sig.foreign.is_some()||sig.ffi.is_some()
+        ||sig.allocation!=AllocationEffect::Free||sig.body_allocation!=AllocationEffect::Free
+        ||sig.provider_allocation!=crate::ir::ProviderAllocation::None
+        ||!sig.requires.is_empty()||!sig.ensures.is_empty()||sig.declared_ensures.is_some()
+        ||sig.inferred_requirement||sig.permission_frame.is_some()||sig.mutable_statics
+        ||f.trait_contract.is_some()||f.iteration_bound.is_some()||f.has_staging
+        ||!f.callees.is_empty()||!f.address_taken.is_empty()||f.effects!=crate::ir::Effects::default()
+        ||f.locals.len()>8||!f.locals.iter().all(|p|!p.mutable&&scalar(&p.ty))
+        ||f.blocks.is_empty()||f.blocks.len()>4{return false;}
+    let mut seen=[false;4];let mut index=0;let mut budget=16usize;
+    loop{
+        let Some(block)=f.blocks.get(index) else{return false;};
+        if seen[index]||block.allocator!=crate::ir::AllocatorMode::Inherit{return false;}
+        seen[index]=true;
+        for instruction in &block.instructions{
+            let Some(left)=budget.checked_sub(1) else{return false;};budget=left;
+            match &instruction.kind{
+                I::Live(_,Some(value)) if expression(value,&mut budget)=>{},
+                I::End(_)=>{},
+                _=>return false,
+            }
+        }
+        match &block.end{
+            T::Goto(next)=>index=*next,
+            T::Return(value)=>{
+                if !expression(value,&mut budget){return false;}
+                // An empty unreachable terminator after an explicit return
+                // is harmless, but never classify additional actual work.
+                return f.blocks.iter().enumerate().all(|(i,b)|seen[i]||
+                    (b.instructions.is_empty()&&matches!(b.end,T::Unreachable)));
+            }
+            _=>return false,
+        }
+    }
+}
 
 fn eligible_functions(
     project: &Project,

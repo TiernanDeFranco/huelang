@@ -1,0 +1,13 @@
+use protocol::{Graph,get,get32};
+use model::Counter;
+use a as A;
+use b as B;
+use impl A::Graph<u32>[Node=u32] for Counter;
+fn main()->i32 {
+    let counter=Counter{value:0};
+    let x:Counter[Node]=get(&counter);
+    let y=get32(&counter);
+    let z=selected_b::selected(&counter);
+    let q=B::Graph::<u32>::Counter::node(&counter,1);
+    if x==7 && y==11 && z==29 && q==29 {0}else{1}
+}

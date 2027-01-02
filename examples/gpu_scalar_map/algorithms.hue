@@ -1,0 +1,4 @@
+pub fn signed_step(value:i32,index:u32)->i32 {
+    if value<2147483647{return value+1;}
+    value
+}

@@ -342,6 +342,7 @@ pub(super) fn mentions_static(expr: &Expr) -> bool {
         | E::Deref(child)
         | E::Neg(child)
         | E::IntCast(child)
+        | E::EnumRetype(child)
         | E::Not(child)
         | E::Len(child)
         | E::Inner(child)

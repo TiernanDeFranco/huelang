@@ -67,6 +67,7 @@ fn collect_old<'a>(expr: &'a Expr, requests: &mut Vec<&'a Expr>) {
         | E::Not(value)
         | E::Neg(value)
         | E::IntCast(value)
+        | E::EnumRetype(value)
         | E::Deref(value)
         | E::Borrow { place: value, .. }
         | E::RawToRef { pointer: value, .. }

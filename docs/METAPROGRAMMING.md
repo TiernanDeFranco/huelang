@@ -7,7 +7,8 @@ Hue uses the same staging marker for compile-time values and macro invocations. 
 | `#expression` | Evaluate a supported typed expression and substitute its value |
 | `#{ ... }` | Evaluate an isolated typed block and substitute its result |
 | `#[assert(condition)];` | Prove a condition using the verifier's facts about the current program state |
-| `#name[...]` | Resolve the name. Expand a declarative macro or evaluate an ordinary function call |
+| `#function(...)` | Evaluate a resolved ordinary function call at compile time |
+| `#macro[...]` | Expand a resolved declarative macro or designated compiler intrinsic |
 | `macro name { ... }` | Define a token-tree pattern macro that expands to one expression |
 | `macro fn`, `quote { ... }` | Execute the bounded record attribute subset. Other procedural forms parse |
 | `#[Name(name)]` | Run a supported record attribute and add one function |
@@ -16,7 +17,7 @@ Hue uses the same staging marker for compile-time values and macro invocations. 
 
 The phases are module discovery, declaration generation against resolved record shapes, final import resolution, declarative expression expansion, trait resolution and semantic lowering, typed value evaluation, then project verification. An earlier import lookup is used by record attributes. Generated names participate in the final import pass. A typed compile-time value can replace its staged site. All generated syntax goes through ordinary semantic and memory checking.
 
-Directives and declaration attributes use `#[name]` or `#[name(arguments)]`. Expression and declaration-block macro calls use `#name[...]`. The previous declaration-attribute spelling `#Name[]` is rejected with a diagnostic pointing to `#[Name]`; it is not an alternative spelling for attributes. Built-in proof, target and allocator directives retain their compiler semantics. Names of built-in directives including `derive` are reserved in macro declarations.
+Directives and declaration attributes use `#[name]` or `#[name(arguments)]`. Expression and declaration-block macro calls use `#name[...]`. Ordinary function calls use parentheses: `function(...)` at runtime or `#function(...)` at compile time. The delimiters are not interchangeable. Qualified paths place the hash before the whole path, for example `#module::function(...)`. The previous declaration-attribute spelling `#Name[]` is rejected with a diagnostic pointing to `#[Name]`; it is not an alternative spelling for attributes. Built-in proof, target and allocator directives retain their compiler semantics. Names of built-in directives including `derive` are reserved in macro declarations.
 
 ## Compile-time values
 
@@ -28,7 +29,7 @@ fn double(n: i32) -> i32
 }
 
 fn example() -> i32 {
-    let constant = #double[16];
+    let constant = #double(16);
     #{
         let extra = 1;
         double(16) + extra
@@ -161,7 +162,7 @@ A pattern sees the invocation's token trees, including nested delimiter groups. 
 
 A call must match exactly one arm and one capture partition. Source order makes search and diagnostics deterministic. Multiple successful matches are errors. Arm order cannot silently select an ambiguous result. Literal template tokens and captured trees are emitted with their origins. Expression captures keep their grouping so substitution does not change precedence. The generated expression passes through the ordinary parser, resolver, type checker and Memory Checker. Templates can construct records with named fields. Field labels belong to the record and keep their spelling, while the type path uses ordinary template name resolution.
 
-Macros share a module namespace with functions and use `pkg`, `pub` and `use`, including supported aliases and reexports. A local binding shadows an unqualified staged name. Captured syntax uses the caller's names. A template-written `pkg::` path starts at the macro's defining package root. A `std::` path starts at the standard library root. Unqualified paths, `self::` and `super::` use the definition's module context. Ordinary path visibility still applies. Definition-written inferred `let name = expr;` and `let mut name = expr;` bindings are supported within explicit brace groups. Their identifiers are fresh per expansion, lexical, and visible only after the initializer and semicolon. Captured caller syntax is not renamed; nested template scopes may shadow template locals. Typed or destructured template bindings, definition-written loops with binders, and other declaration forms remain unsupported. A generated expression must establish its own memory proof.
+Macros use a separate terminal name namespace from ordinary definitions. `#double(value)` resolves an ordinary function and `#double[value]` resolves a macro, even when both have the same name. Module path prefixes still use ordinary module resolution. Both namespaces use `pkg`, `pub` and `use`, including aliases and reexports. One import exposes both visible definitions of that spelling, and imports of different kinds can share an alias; duplicate names within the same namespace are errors. A runtime local shadows an unqualified ordinary staged call, not a module-scope macro invocation. An explicit block-scoped import still requires a different alias from a local binding in an overlapping lexical range, as before. Two block-scoped imports of different kinds may share a name within that scope. Captured syntax uses the caller's names. A template-written `pkg::` path starts at the macro's defining package root. A `std::` path starts at the standard library root. Unqualified paths, `self::` and `super::` use the definition's module context. Ordinary path visibility still applies. Definition-written inferred `let name = expr;` and `let mut name = expr;` bindings are supported within explicit brace groups. Their identifiers are fresh per expansion, lexical, and visible only after the initializer and semicolon. Captured caller syntax is not renamed; nested template scopes may shadow template locals. Typed or destructured template bindings, definition-written loops with binders, and other declaration forms remain unsupported. A generated expression must establish its own memory proof.
 
 Compiled patterns and results are cached in the checking session. A result key includes the selected definition, invocation token trees and definition module path. Expanded code still resolves all its dependencies against the current project. Matching is limited to 1,024 definition trees, 512 argument trees, 256 live match states, 24,000 work units, and 4,096 output trees or 64 KiB. A project allows up to 4,096 invocations, 32 nested expansions and 2 MiB of generated text. Repeating one definition with the same input in an active expansion reports a cycle. Combined expression nesting is also bounded. `hue expand` shows generated expressions, and `--json` includes source ranges and token origins. Errors in generated code include a trace to the invocation and definition.
 

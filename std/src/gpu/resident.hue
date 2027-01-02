@@ -1,0 +1,113 @@
+//! Explicit persistent scalar GPU computation, currently native Metal.
+//! Distinct closer protocols protect opaque handles. Children retain the
+//! actual device/queue even after the owner's Device handle is closed.
+#[target(MacOS)]
+use C "native/resident_metal.m";
+pub use std::gpu::{ok,invalid_argument,invalid_state,unsupported,out_of_memory,limit,backend_error,invalid_handle};
+pub type Device = ^mut ();
+pub type Buffer = ^mut ();
+pub type Kernel = ^mut ();
+
+/// Allocate a compute-only device and command queue (no graphics frame).
+#[target(MacOS)]
+pub trusted ffi @fn open(status:&mut i32)->Device
+    symbol:"hue_gpu_resident_open"
+    effects:[Alloc,Dealloc,Write(status),Acquire(close_device)];
+#[target(MacOS)]
+pub trusted ffi fn close_device(device:Device)
+    symbol:"hue_gpu_resident_close_device" effects:[Release(device)];
+#[target(MacOS)]
+pub trusted ffi fn close_buffer(buffer:Buffer)
+    symbol:"hue_gpu_resident_close_buffer" effects:[Release(buffer)];
+#[target(MacOS)]
+pub trusted ffi fn close_kernel(kernel:Kernel)
+    symbol:"hue_gpu_resident_close_kernel" effects:[Release(kernel)];
+
+/// Compile-time closed scalar layout. Used by the allocation macro, not a
+/// width-equivalent custom record or a representation guessed at runtime.
+pub fn element_kind<T:Copy>()->u32 {
+    #if same_type::<T,u32>() { 1 }
+    #else #if same_type::<T,i32>() { 2 }
+    #else #if same_type::<T,f32>() { 3 }
+    #else { #[assert(false)]; 0 }
+}
+// Internal checked transport boundary: all other numeric tags fail closed.
+#[target(MacOS)]
+pub trusted ffi @fn allocate_kind(device:Device,kind:u32,capacity:u32,status:&mut i32)->Buffer
+    symbol:"hue_gpu_resident_allocate"
+    effects:[Alloc,Dealloc,BorrowHandle(device,close_device),Write(status),Acquire(close_buffer)];
+
+/// Generic allocation. Expands directly into the verified native Acquire
+/// boundary rather than hiding an owning handle in an ordinary wrapper.
+pub macro allocate {
+    ($type:type,$device:expr,$capacity:expr,$status:expr) => { {
+        let kind=std::gpu::resident::element_kind::<$type>();
+        std::gpu::resident::allocate_kind@($device,kind,$capacity,$status)
+    } }
+}
+#[target(MacOS)]
+pub trusted ffi @fn prepare_bytes(bytes:&[u8],device:Device,width:u32,status:&mut i32)->Kernel
+    symbol:"hue_gpu_resident_prepare"
+    effects:[Alloc,Dealloc,Read(bytes),BorrowHandle(device,close_device),Write(status),Acquire(close_kernel)];
+
+/// Compile an ordinary verified (T,u32)->T into the prepared native kernel.
+/// The selected device is retained by the resulting Kernel. Default width64.
+pub macro prepare_fn {
+    ($device:expr,$function:expr,$status:expr) => {
+        #std::gpu::resident::prepare_fn[$device,$function,64,$status]
+    };
+    ($device:expr,$function:expr,$width:expr,$status:expr) => { {
+        #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
+            std::gpu::resident::prepare_bytes@(#std::gpu::kernel_bytes[$function,$width],$device,$width,$status)
+        } #else {
+            #[assert(false)];
+        }
+    } }
+}
+#[target(MacOS)]
+trusted ffi fn upload_u32(buffer:Buffer,input:&[u32])->i32
+    symbol:"hue_gpu_resident_upload_u32" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+#[target(MacOS)]
+trusted ffi fn upload_i32(buffer:Buffer,input:&[i32])->i32
+    symbol:"hue_gpu_resident_upload_i32" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+#[target(MacOS)]
+trusted ffi fn upload_f32(buffer:Buffer,input:&[f32])->i32
+    symbol:"hue_gpu_resident_upload_f32" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+#[target(MacOS)]
+trusted ffi fn download_u32(buffer:Buffer,output:&mut [u32])->i32
+    symbol:"hue_gpu_resident_download_u32" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+#[target(MacOS)]
+trusted ffi fn download_i32(buffer:Buffer,output:&mut [i32])->i32
+    symbol:"hue_gpu_resident_download_i32" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+#[target(MacOS)]
+trusted ffi fn download_f32(buffer:Buffer,output:&mut [f32])->i32
+    symbol:"hue_gpu_resident_download_f32" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+
+/// Explicit synchronous upload into the initialized prefix of resident storage.
+#[target(MacOS)]
+pub fn upload<T:Copy>(buffer:Buffer,input:&[T])->i32
+    effects:[BorrowHandle(buffer,close_buffer),Read(input)]
+{
+    #if same_type::<T,u32>() { upload_u32(buffer,input) }
+    #else #if same_type::<T,i32>() { upload_i32(buffer,input) }
+    #else #if same_type::<T,f32>() { upload_f32(buffer,input) }
+    #else { #[assert(false)]; invalid_argument() }
+}
+/// Explicit synchronous readback from initialized resident storage only.
+#[target(MacOS)]
+pub fn download<T:Copy>(buffer:Buffer,output:&mut [T])->i32
+    effects:[BorrowHandle(buffer,close_buffer),Write(output)]
+{
+    #if same_type::<T,u32>() { download_u32(buffer,output) }
+    #else #if same_type::<T,i32>() { download_i32(buffer,output) }
+    #else #if same_type::<T,f32>() { download_f32(buffer,output) }
+    #else { #[assert(false)]; invalid_argument() }
+}
+
+/// Submit and wait on one native compute dispatch. Input/output must be
+/// distinct, initialized input must cover count, all exact scalar kinds
+/// and device identities must agree. No implicit upload or readback.
+#[target(MacOS)]
+pub trusted ffi fn dispatch(kernel:Kernel,input:Buffer,output:Buffer,count:u32)->i32
+    symbol:"hue_gpu_resident_dispatch"
+    effects:[BorrowHandle(kernel,close_kernel),BorrowHandle(input,close_buffer),BorrowHandle(output,close_buffer)];

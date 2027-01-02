@@ -1,0 +1,498 @@
+//! Verified ordinary Hue scalar IR to the existing GPU fixed-map ABI.
+//! The only parsed shader text is the compiler-owned ABI shell. Typed GPU
+//! preparation emits native shader code, never a generated CPU fallback.
+#[cfg(test)]
+use crate::Check;
+use crate::{ir::{Expr, ExprKind, InstrKind, IntBitsOp, Terminator, Type, Int},
+    syntax::{AllocationEffect, BinOp}};
+use naga::{BinaryOperator as Op, Block, Expression as E, Handle, Literal, Range,
+    ScalarKind, Span, Statement as S, UnaryOperator};
+use super::{compute, text::Source};
+fn checked_profile(module:&naga::Module,source:&Source,element:Element)->Result<naga::valid::ModuleInfo,super::ShaderError>{
+    let caps=if element.native16(){naga::valid::Capabilities::SHADER_INT16}else{naga::valid::Capabilities::empty()};
+    super::checked_profile(module,source,caps)
+}
+use std::path::PathBuf;
+
+const MAX_NODES:usize=4096;
+fn is_u32(ty:&Type)->bool {matches!(ty,Type::Int(Int{signed:false,bits:32}))}
+fn is_i32(ty:&Type)->bool {matches!(ty,Type::Int(Int{signed:true,bits:32}))}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Element {U32=1,I32=2,F32=3,U16=4,I16=5}
+impl Element {
+    fn of(ty:&Type)->Option<Self>{
+        if is_u32(ty){Some(Self::U32)}
+        else if is_i32(ty){Some(Self::I32)}
+        else if *ty==Type::CFloat(32){Some(Self::F32)}
+        else if matches!(ty,Type::Int(Int{signed:false,bits:16})){Some(Self::U16)}
+        else if matches!(ty,Type::Int(Int{signed:true,bits:16})){Some(Self::I16)}
+        else{None}
+    }
+    fn wgsl(self)->&'static str {match self{Self::U32=>"u32",Self::I32=>"i32",Self::F32=>"f32",Self::U16=>"u16",Self::I16=>"i16"}}
+    fn native16(self)->bool{matches!(self,Self::U16|Self::I16)}
+    fn unsigned(self)->bool{matches!(self,Self::U16|Self::U32)}
+}
+
+struct TypedKernel {
+    module:naga::Module,
+    source:Source,
+    width:u32,
+}
+fn scalar(ty:&Type)->bool {Element::of(ty).is_some()||*ty==Type::Bool}
+
+struct Builder<'a> {
+    function:&'a mut naga::Function,
+    locals:Vec<Option<Handle<E>>>,
+    remaining:usize,
+    element:Element,
+}
+impl Builder<'_> {
+    fn spend(&mut self)->Result<(),String>{
+        self.remaining=self.remaining.checked_sub(1).ok_or("GPU scalar kernel too large")?;
+        Ok(())
+    }
+    fn expr(&mut self,out:&mut Block,value:&Expr,depth:usize)->Result<Handle<E>,String>{
+        self.spend()?;
+        if depth>64||!scalar(&value.ty){return Err("GPU scalar kernel only accepts supported scalar and boolean values".into());}
+        if Element::of(&value.ty).is_some_and(Element::native16)&&!self.element.native16(){
+            return Err("16-bit intermediates require a native16 GPU map".into());
+        }
+        if value.ty==Type::CFloat(32)&&self.element!=Element::F32{
+            return Err("Floating intermediates require an f32 GPU map".into());
+        }
+        match &value.kind {
+            ExprKind::Local(id)=>self.locals.get(*id).and_then(|x|*x)
+                .ok_or_else(||"GPU scalar local is not initialized".into()),
+            ExprKind::Int(n) if is_u32(&value.ty)=>Ok(self.function.expressions.append(
+                E::Literal(Literal::U32(u32::try_from(*n).map_err(|_|"GPU literal outside u32")?)),Span::UNDEFINED)),
+            ExprKind::Int(n) if is_i32(&value.ty)=>Ok(self.function.expressions.append(
+                E::Literal(Literal::I32(i32::try_from(*n).map_err(|_|"GPU literal outside i32")?)),Span::UNDEFINED)),
+            ExprKind::Int(n) if Element::of(&value.ty)==Some(Element::U16)=>Ok(self.function.expressions.append(
+                E::Literal(Literal::U16(u16::try_from(*n).map_err(|_|"GPU literal outside u16")?)),Span::UNDEFINED)),
+            ExprKind::Int(n) if Element::of(&value.ty)==Some(Element::I16)=>Ok(self.function.expressions.append(
+                E::Literal(Literal::I16(i16::try_from(*n).map_err(|_|"GPU literal outside i16")?)),Span::UNDEFINED)),
+            ExprKind::Int(n) if value.ty==Type::CFloat(32)=>{
+                let bits=u32::try_from(*n).map_err(|_|"GPU invalid f32 literal")?;
+                let f=f32::from_bits(bits);
+                if !f.is_finite(){return Err("GPU nonfinite literal unsupported".into());}
+                Ok(self.function.expressions.append(E::Literal(Literal::F32(f)),Span::UNDEFINED))
+            }
+            ExprKind::Bool(n) if value.ty==Type::Bool=>Ok(self.function.expressions.append(
+                E::Literal(Literal::Bool(*n)),Span::UNDEFINED)),
+            ExprKind::Neg(inner) if inner.ty==value.ty&&(is_i32(&value.ty)||Element::of(&value.ty)==Some(Element::I16)||value.ty==Type::CFloat(32))=>{
+                // Hue represents the signed minimum as the magnitude followed
+                // by unary negation. Emit that valid constant directly instead
+                // of manufacturing an out-of-range positive i32 literal.
+                if is_i32(&value.ty)&&matches!(inner.kind,ExprKind::Int(2147483648)){
+                    return Ok(self.function.expressions.append(E::Literal(Literal::I32(i32::MIN)),Span::UNDEFINED));
+                }
+                if Element::of(&value.ty)==Some(Element::I16)&&matches!(inner.kind,ExprKind::Int(32768)){
+                    return Ok(self.function.expressions.append(E::Literal(Literal::I16(i16::MIN)),Span::UNDEFINED));
+                }
+                let expr=self.expr(out,inner,depth+1)?;
+                Ok(self.emit(out,E::Unary{op:UnaryOperator::Negate,expr}))
+            }
+            ExprKind::Not(inner) if inner.ty==Type::Bool&&value.ty==Type::Bool=>{
+                let expr=self.expr(out,inner,depth+1)?;
+                Ok(self.emit(out,E::Unary{op:UnaryOperator::LogicalNot,expr}))
+            }
+            ExprKind::IntCast(inner) if (is_u32(&inner.ty)&&is_i32(&value.ty))||(is_i32(&inner.ty)&&is_u32(&value.ty))
+                || (self.element.native16()&&matches!((&inner.ty,&value.ty),(Type::Int(Int{bits:16|32,..}),Type::Int(Int{bits:16|32,..}))))=>{
+                // The ordinary independent verifier proves representability
+                // before this cast is ever lowered; no truncation or wrapping.
+                let expr=self.expr(out,inner,depth+1)?;
+                let Type::Int(int)=value.ty else {unreachable!()};
+                let kind=if int.signed{ScalarKind::Sint}else{ScalarKind::Uint};
+                Ok(self.emit(out,E::As{expr,kind,convert:Some(int.bits/8)}))
+            }
+            ExprKind::Binary(op,left,right) if left.ty==right.ty&&Element::of(&left.ty).is_some()=>{
+                // The ordinary whole-input proof is still required for checked
+                // arithmetic, including arithmetic guarded by an earlier branch.
+                // Never lower short-circuit operators to eager GPU expressions.
+                let op=match op {
+                    BinOp::Add if value.ty==left.ty=>Op::Add,
+                    BinOp::Sub if value.ty==left.ty=>Op::Subtract,
+                    BinOp::Mul if value.ty==left.ty=>Op::Multiply,
+                    BinOp::Eq if value.ty==Type::Bool=>Op::Equal,
+                    BinOp::Ne if value.ty==Type::Bool=>Op::NotEqual,
+                    BinOp::Lt if value.ty==Type::Bool=>Op::Less,
+                    BinOp::Le if value.ty==Type::Bool=>Op::LessEqual,
+                    BinOp::Gt if value.ty==Type::Bool=>Op::Greater,
+                    BinOp::Ge if value.ty==Type::Bool=>Op::GreaterEqual,
+                    _=>return Err("GPU scalar operation unsupported".into()),
+                };
+                if op==Op::Multiply&&Element::of(&left.ty).is_some_and(Element::native16){
+                    return self.multiply16(out,left,right,depth);
+                }
+                self.binary(out,op,left,right,depth)
+            }
+            ExprKind::IntBits(op,left,right) if left.ty==value.ty&&right.ty==value.ty&&Element::of(&value.ty).is_some_and(Element::unsigned)=>{
+                let op=match op {IntBitsOp::WrapAdd=>Op::Add,IntBitsOp::WrapSub=>Op::Subtract,
+                    IntBitsOp::WrapMul=>Op::Multiply,IntBitsOp::And=>Op::And,
+                    IntBitsOp::Or=>Op::InclusiveOr,IntBitsOp::Xor=>Op::ExclusiveOr,
+                    _=>return Err("GPU scalar bit operation unsupported".into())};
+                if Element::of(&value.ty)==Some(Element::U16){
+                    if op==Op::Multiply{return self.multiply16(out,left,right,depth);}
+                    let result=self.binary(out,op,left,right,depth)?;
+                    if matches!(op,Op::Add|Op::Subtract){
+                        // MSL promotes ushort additions/subtractions to int.
+                        // Explicitly normalize even a one-use result before
+                        // a downstream comparison, not only on final store.
+                        return Ok(self.emit(out,E::As{expr:result,kind:ScalarKind::Uint,convert:Some(2)}));
+                    }
+                    return Ok(result);
+                }
+                self.binary(out,op,left,right,depth)
+            }
+            _=>Err("GPU scalar kernel rejects host memory, calls, effects or unsupported expressions".into()),
+        }
+    }
+    // MSL may promote short multiplication to signed int even when the
+    // original operands are unsigned, and the Naga signed writer bitcasts
+    // through unsigned short. Two u16 operands can exceed INT32_MAX. Widen
+    // the actual operands to i32/u32 before multiplication; exact i16/u16
+    // products fit their respective 32-bit type. Narrow after the ordinary
+    // checked proof, or modulo 2^16 for an explicit unsigned wrapping op.
+    fn multiply16(&mut self,out:&mut Block,left:&Expr,right:&Expr,depth:usize)->Result<Handle<E>,String>{
+        let kind=if Element::of(&left.ty)==Some(Element::U16){ScalarKind::Uint}else{ScalarKind::Sint};
+        let a=self.expr(out,left,depth+1)?;
+        let b=self.expr(out,right,depth+1)?;
+        let a=self.emit(out,E::As{expr:a,kind,convert:Some(4)});
+        let b=self.emit(out,E::As{expr:b,kind,convert:Some(4)});
+        let v=self.emit(out,E::Binary{op:Op::Multiply,left:a,right:b});
+        Ok(self.emit(out,E::As{expr:v,kind,convert:Some(2)}))
+    }
+    fn binary(&mut self,out:&mut Block,op:Op,left:&Expr,right:&Expr,depth:usize)->Result<Handle<E>,String>{
+        let left=self.expr(out,left,depth+1)?;
+        let right=self.expr(out,right,depth+1)?;
+        Ok(self.emit(out,E::Binary{op,left,right}))
+    }
+    fn emit(&mut self,out:&mut Block,expression:E)->Handle<E>{
+        let h=self.function.expressions.append(expression,Span::UNDEFINED);
+        // Literals/arguments are pre-emitted; computed expressions are visible
+        // only in their actual Naga block and its descendants.
+        out.push(S::Emit(Range::new_from_bounds(h,h)),Span::UNDEFINED);
+        h
+    }
+    fn returning_path(&mut self,f:&crate::ir::Function,mut index:usize,
+        mut visited:Vec<bool>,depth:usize)->Result<Block,String>{
+        if depth>64{return Err("GPU scalar branch nesting exceeds 64".into());}
+        let mut out=Block::new();
+        loop {
+            self.spend()?;
+            let block=f.blocks.get(index).ok_or("GPU scalar block missing")?;
+            if visited[index]{return Err("GPU scalar kernel rejects loops".into());}
+            visited[index]=true;
+            for ins in &block.instructions {
+                self.spend()?;
+                match &ins.kind {
+                    InstrKind::Live(slot,Some(value))=>{
+                        let value=self.expr(&mut out,value,0)?;
+                        let local=self.locals.get_mut(*slot).ok_or("GPU local outside frame")?;
+                        if local.is_some(){return Err("GPU scalar local reinitialized".into());}
+                        *local=Some(value);
+                    }
+                    InstrKind::End(slot)=>{*self.locals.get_mut(*slot).ok_or("GPU local outside frame")?=None;}
+                    _=>return Err("GPU scalar kernel rejects store, unchecked, host effects or uninitialized locals".into()),
+                }
+            }
+            match &block.end {
+                Terminator::Goto(next)=>index=*next,
+                Terminator::Return(value) if Element::of(&value.ty)==Some(self.element)=>{
+                    let result=self.expr(&mut out,value,0)?;
+                    out.push(S::Return{value:Some(result)},Span::UNDEFINED);
+                    return Ok(out);
+                }
+                Terminator::Branch{condition,yes,no} if condition.ty==Type::Bool=>{
+                    let condition=self.expr(&mut out,condition,0)?;
+                    // Each path must return independently. Duplicate a shared
+                    // tail only under the same global node budget; never merge
+                    // branch-local handles or speculate a skipped operation.
+                    let incoming=self.locals.clone();
+                    let accept=self.returning_path(f,*yes,visited.clone(),depth+1)?;
+                    self.locals=incoming;
+                    let reject=self.returning_path(f,*no,visited,depth+1)?;
+                    out.push(S::If{condition,accept,reject},Span::UNDEFINED);
+                    return Ok(out);
+                }
+                _=>return Err("GPU scalar kernel requires acyclic returning control flow".into()),
+            }
+        }
+    }
+}
+
+fn admit(f:&crate::ir::Function,width:u32)->Result<Element,String>{
+    if !(1..=256).contains(&width){return Err("GPU workgroup size must be 1..256".into());}
+    let sig=&f.signature;
+    let element=Element::of(&sig.ret);
+    if sig.type_params!=0||sig.foreign.is_some()||sig.ffi.is_some()
+        ||sig.allocation!=AllocationEffect::Free||sig.body_allocation!=AllocationEffect::Free
+        ||!sig.requires.is_empty()||sig.inferred_requirement||!sig.ensures.is_empty()
+        ||sig.mutable_statics||f.has_staging||!f.callees.is_empty()||!f.address_taken.is_empty()
+        ||sig.params.len()!=2||sig.params.iter().any(|p|p.mutable)
+        ||element.is_none()||sig.params[0].ty!=sig.ret||!is_u32(&sig.params[1].ty)
+        ||f.locals.len()>MAX_NODES||f.blocks.len()>MAX_NODES
+        ||!f.locals.iter().all(|p|scalar(&p.ty)&&!p.mutable)
+        ||f.effects!=crate::ir::Effects::default()||f.trait_contract.is_some()
+    {return Err("GPU scalar kernel requires independent effect-free (T,u32)->T proof without contracts or calls, where T is u32, i32, f32, u16 or i16".into());}
+    Ok(element.unwrap())
+}
+
+#[cfg(test)]
+fn lower(check:&Check,id:usize,width:u32)->Result<compute::LoweredKernel,String>{
+    if !check.diagnostics.is_empty(){return Err("GPU kernel requires successful ordinary Hue verification".into());}
+    let f=check.functions.get(id).filter(|f|f.id==id).ok_or("GPU kernel function not found")?;
+    let summary=*check.summaries.get(id).ok_or("GPU kernel proof summary missing")?;
+    if !summary.independently_verified()||summary.effects!=crate::ir::Effects::default(){
+        return Err("GPU kernel requires independent verification".into());
+    }
+    let mut k=lower_body(f,width)?;
+    // Preserve the original straight-line P1 export witness. The production
+    // typed GPU route never asks for a generated CPU implementation.
+    let cpu=compute::host(&k.module,"hue_gpu_kernel").ok_or("GPU scalar CPU oracle unsupported")?;
+    super::optimize::specialize(&mut k.module);
+    Ok(compute::LoweredKernel{module:k.module,source:k.source,width:k.width,cpu})
+}
+
+fn lower_body(f:&crate::ir::Function,width:u32)->Result<TypedKernel,String>{
+    let element=admit(f,width)?;
+
+    // This is a compiler-owned ABI shell. Element and width are closed
+    // enums/ranges of the checked signature, never authored source text.
+    // Preserve the P3 u32 lowering and old HueSL path exactly.
+    let mut kernel=if element==Element::U32{
+        let shell=Source::file(PathBuf::from("<hue-gpu-map-abi>"),format!(
+            "@compute @workgroup_size({width}) fn hue_gpu_kernel(value:u32,index:u32)->u32 {{ return value; }}"));
+        let Some(compute::LoweredCompute::Map(kernel))=compute::lower(&shell).map_err(|e|e.to_string())?
+        else{return Err("internal GPU map ABI shell missing".into());};
+        TypedKernel{module:kernel.module,source:kernel.source,width:kernel.width}
+    }else{
+        let ty=element.wgsl();
+        let enable=if element.native16(){"enable wgpu_int16;\n"}else{""};
+        let carrier=match element{Element::U16=>"u32",Element::I16=>"i32",_=>ty};
+        let value=if element.native16(){format!("{ty}(_huesl_input[id.x])")}else{"_huesl_input[id.x]".into()};
+        let result=if element.native16(){format!("{carrier}(hue_gpu_kernel({value}, id.x))")}else{format!("hue_gpu_kernel({value}, id.x)")};
+        let shell=Source::file(PathBuf::from("<hue-gpu-map-abi>"),format!(r#"
+{enable}fn hue_gpu_kernel(value:{ty},index:u32)->{ty} {{ return value; }}
+@group(0) @binding(0) var<storage,read> _huesl_input: array<{carrier}>;
+@group(0) @binding(1) var<storage,read_write> _huesl_output: array<{carrier}>;
+struct _huesl_range {{ count: u32 }}
+var<immediate> _huesl_count: _huesl_range;
+@compute @workgroup_size({width})
+fn _huesl_dispatch(@builtin(global_invocation_id) id: vec3u) {{
+    if id.x < _huesl_count.count {{
+        _huesl_output[id.x] = {result};
+    }}
+}}"#));
+        let module=naga::front::wgsl::parse_str(&shell.text).map_err(|e|e.to_string())?;
+        checked_profile(&module,&shell,element).map_err(|e|e.to_string())?;
+        TypedKernel{module,source:shell,width}
+    };
+    let (_,target)=kernel.module.functions.iter_mut().find(|(_,fun)|fun.name.as_deref()==Some("hue_gpu_kernel"))
+        .ok_or("internal GPU scalar function missing")?;
+    target.expressions=Default::default();
+    target.local_variables=Default::default();
+    target.named_expressions.clear();
+    target.body=Block::new();
+    let mut b=Builder{function:target,locals:vec![None;f.locals.len()],remaining:MAX_NODES,element};
+    for i in 0..2 {
+        let h=b.function.expressions.append(E::FunctionArgument(i as u32),Span::UNDEFINED);
+        *b.locals.get_mut(i).ok_or("GPU parameter local missing")?=Some(h);
+    }
+    let body=b.returning_path(f,0,vec![false;f.blocks.len()],0)?;
+    b.function.body=body;
+    checked_profile(&kernel.module,&kernel.source,element).map_err(|e|e.to_string())?;
+    Ok(TypedKernel{module:kernel.module,source:kernel.source,width:kernel.width})
+}
+
+/// Called only during the existing staged fold, before the complete normal
+/// project verification. Kernels are closed no-call bodies, so a strict local
+/// verifier with current signatures needs no callee authority or assumptions.
+pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature],
+    width:u32,backend:&super::ShaderBackend)->Result<Vec<u8>,String>{
+    let element=admit(f,width)?;
+    // Metal typed f32 uses the strict native compiler path. Vulkan floating
+    // arithmetic needs its own verified FP contract (including contraction
+    // and denormals) before admission.
+    if element==Element::F32&&!matches!(backend,super::ShaderBackend::Metal){
+        return Err("Typed f32 GPU maps currently require the verified Metal floating-point profile".into());
+    }
+    if element.native16()&&!matches!(backend,super::ShaderBackend::Metal){
+        return Err("Typed 16-bit GPU maps currently require the native Metal integer profile".into());
+    }
+    let report=crate::verify::verify_in_project(f,signatures,false,&[],crate::verify::HeapPolicy::Missing,true);
+    if !report.diagnostics.is_empty()||!report.allocation_assumptions.is_empty()||
+        !report.local_trust.is_empty()||!report.unchecked_bounds.is_empty()||
+        report.reached_allocating_call||report.assumes_foreign_contracts||!report.trusted_c.is_empty()||
+        report.reached_resize||report.reached_deallocation||!report.reached_calls.is_empty()||
+        !report.requirement_gaps.is_empty()||report.static_reads().next().is_some()||
+        report.static_writes().next().is_some()||report.unknown_static_effects(){
+        return Err(format!("GPU kernel must independently verify for every input: {}",
+            report.diagnostics.first().map_or("unsupported proof",|d|d.message.as_str())));
+    }
+    let mut k=lower_body(f,width)?;
+    if element!=Element::F32&&!element.native16() {
+        super::optimize::specialize(&mut k.module);
+    }
+    let words=match backend{
+        super::ShaderBackend::Vulkan=>super::write_stage(k.module,&k.source,naga::ShaderStage::Compute).map_err(|e|e.to_string())?,
+        super::ShaderBackend::Metal=>{
+            let typed=bincode::serialize(&(f.id,&f.locals,&f.blocks,width,element as u32)).map_err(|e|e.to_string())?;
+            let mut hash=blake3::Hasher::new();
+            hash.update(b"hue-typed-gpu-map-v2\0");hash.update(env!("HUE_PROOF_BUILD").as_bytes());hash.update(&typed);
+            let graph=hash.finalize().to_hex().to_string();
+            super::metal::typed_compute_words(&k.module,&k.source,k.width,&graph,element==Element::F32,element.native16())?
+        },
+        _=>return Err("Typed Hue GPU kernel backend is unsupported".into()),
+    };
+    if words.len()<5||words.len()>4*1024*1024-4{return Err("GPU kernel artifact exceeds 16 MiB or is malformed".into());}
+    // HGM1 is consumed only by the typed map adapter. It binds exact
+    // compiler-derived scalar kind and width to the unchanged native payload.
+    let magic=if element.native16(){0x324d4748u32}else{0x314d4748u32};
+    let header=[magic,element as u32,(words.len()*4) as u32,width];
+    Ok(header.into_iter().chain(words).flat_map(u32::to_le_bytes).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Session,Settings};
+    use std::{fs,time::SystemTime};
+    fn source(text:&str,check:impl FnOnce(Check)){
+        let t=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("hue-gpu-typed-map-{}-{t}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let p=root.join("main.hue");fs::write(&p,text).unwrap();
+        let result=Session::one_shot().check(&p,Settings::default());
+        check(result);fs::remove_dir_all(root).unwrap();
+    }
+    fn id(c:&Check)->usize{c.functions.iter().find(|f|f.signature.name=="kernel").unwrap().id}
+    #[test]
+    fn native16_profile_uses_real_short_types_and_word_buffers(){
+        use naga::back::msl;
+        use naga::proc::{BoundsCheckPolicies,BoundsCheckPolicy::ReadZeroSkipWrite};
+        for (text,ty,carrier,spelling) in [
+            ("fn kernel(value:u16,index:u32)->u16{let m=value.wrapping_mul(65535);m.wrapping_add(7)} fn main()->i32{0}",Element::U16,ScalarKind::Uint,"ushort"),
+            ("fn kernel(value:i16,index:u32)->i16{if value>=-100{if value<=100{return value * -1;}}value} fn main()->i32{0}",Element::I16,ScalarKind::Sint,"short"),
+            ("fn kernel(value:u16,index:u32)->u16{if value.wrapping_add(1)==0{return 17;}if value.wrapping_sub(1)==65535{return 19;}if value.wrapping_mul(2)==0{return 23;}value} fn main()->i32{0}",Element::U16,ScalarKind::Uint,"ushort"),
+        ]{
+            source(text,|c|{
+                assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
+                let k=lower_body(&c.functions[id(&c)],7).unwrap();
+                assert!(super::super::checked(&k.module,&k.source).is_err());
+                let info=checked_profile(&k.module,&k.source,ty).unwrap();
+                let f=k.module.functions.iter().find(|(_,f)|f.name.as_deref()==Some("hue_gpu_kernel")).unwrap().1;
+                let naga::TypeInner::Scalar(s)=k.module.types[f.arguments[0].ty].inner else{panic!("not scalar")};
+                assert_eq!(s.width,2);
+                assert_eq!(s.kind,carrier);
+                let mut resources=msl::BindingMap::new();
+                for (_,v) in k.module.global_variables.iter(){
+                    let Some(rb)=v.binding else{continue};
+                    let naga::TypeInner::Array{base,stride,..}=k.module.types[v.ty].inner else{panic!("not carrier array")};
+                    let naga::TypeInner::Scalar(s)=k.module.types[base].inner else{panic!("not word")};
+                    assert_eq!((s.width,s.kind,stride),(4,carrier,4));
+                    resources.insert(rb,msl::BindTarget{buffer:Some(rb.binding as u8),mutable:rb.binding==1,..Default::default()});
+                }
+                let mut opts=msl::Options{lang_version:(2,4),fake_missing_bindings:false,
+                    bounds_check_policies:BoundsCheckPolicies{index:ReadZeroSkipWrite,buffer:ReadZeroSkipWrite,
+                        image_load:ReadZeroSkipWrite,binding_array:ReadZeroSkipWrite},..Default::default()};
+                opts.per_entry_point_map.insert(k.module.entry_points[0].name.clone(),msl::EntryPointResources{
+                    resources,immediates_buffer:Some(29),sizes_buffer:Some(30)});
+                let (msl,_)=msl::write_string(&k.module,&info,&opts,&msl::PipelineOptions{vertex_pulling_transform:false,..Default::default()}).unwrap();
+                assert!(msl.contains(spelling),"{msl}");
+                assert!(msl.contains("uint")&&msl.contains(" * "),"{msl}");
+                assert!(msl.contains(if ty==Element::U16{"static_cast<ushort>"}else{"static_cast<short>"}),"{msl}");
+                println!("Native16 profile {ty:?} MSL:\n{msl}");
+            });
+        }
+    }
+    #[test]
+    fn verified_hue_wrap_map_lowers_to_real_shader_ir(){
+        source("fn kernel(value:u32,index:u32)->u32{let s=value.wrapping_mul(value);s.wrapping_add(index)} fn main()->i32{let v=kernel(2,1);if v==5{0}else{1}}",|c|{
+            assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
+            let k=lower(&c,id(&c),7).unwrap();
+            assert!(k.cpu.contains(" * ")&&k.cpu.contains(" + "));
+            let words=super::super::write_stage(k.module,&k.source,naga::ShaderStage::Compute).unwrap();
+            assert!(words.len()>5&&words[0]==0x07230203);
+        });
+    }
+    #[test]
+    fn ordinary_verified_host_call_and_pointer_are_not_gpu_admitted(){
+        for text in [
+            "fn helper(x:u32)->u32{x} fn kernel(value:u32,index:u32)->u32{helper(value)} fn main()->i32{let v=kernel(2,1);if v==2{0}else{1}}",
+            "fn kernel(value:u32,index:u32)->u32{let x=&value;*x} fn main()->i32{let v=kernel(2,1);if v==2{0}else{1}}",
+            "fn kernel(value:u32,index:u32)->u32 req:[value<10]{value+1} fn main()->i32{let v=kernel(2,1);if v==3{0}else{1}}",
+            "fn kernel(value:u32,index:u32)->u32{let mut v=value;if value==0{v=index;}v} fn main()->i32{let v=kernel(2,1);if v==2{0}else{1}}",
+        ]{
+            source(text,|c|{assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);assert!(lower(&c,id(&c),7).is_err());});
+        }
+    }
+    #[test]
+    fn verified_guarded_increment_has_real_gpu_branch(){
+        source("fn kernel(value:u32,index:u32)->u32{if value<4294967295{return value+1;}value} fn main()->i32{if kernel(4294967295,0)==4294967295{0}else{1}}",|c|{
+            assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
+            let f=&c.functions[id(&c)];
+            assert!(c.summaries[f.id].independently_verified());
+            let k=lower_body(f,7).unwrap();
+            let kernel=k.module.functions.iter().find(|(_,f)|f.name.as_deref()==Some("hue_gpu_kernel")).unwrap().1;
+            assert!(kernel.body.iter().any(|s|matches!(s,S::If{..})));
+            // The generated C oracle remains intentionally unavailable for
+            // branches; the ordinary Hue function is the CPU implementation.
+            assert!(compute::host(&k.module,"hue_gpu_kernel").is_none());
+            let words=super::super::write_stage(k.module,&k.source,naga::ShaderStage::Compute).unwrap();
+            assert_eq!(words[0],0x07230203);
+        });
+    }
+    /// Explicit opt-in artifact for a real GPU/CPU comparison. The caller
+    /// provides an existing owned scratch directory and native target. No
+    /// production module/import syntax yet; no output replacement allowed.
+    #[test]
+    #[ignore="explicit GPU artifact export; requires an owned directory and real native backend"]
+    fn export_verified_hue_map_for_native_gpu(){
+        use std::io::Write;
+        let out=PathBuf::from(std::env::var_os("HUE_TEST_TYPED_GPU_EXPORT_DIR").expect("owned output directory"));
+        assert!(out.is_absolute()&&out.is_dir());
+        let backend=std::env::var("HUE_TEST_TYPED_GPU_BACKEND").expect("vulkan or metal");
+        let authored="fn kernel(value:u32,index:u32)->u32{let s=value.wrapping_mul(value);s.wrapping_add(index)}";
+        let input=format!("{authored} fn main()->i32{{let v=kernel(2,1);if v==5{{0}}else{{1}}}}");
+        source(&input,|c|{
+            assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
+            let k=lower(&c,id(&c),7).unwrap();
+            let words=match backend.as_str(){
+                "vulkan"=>super::super::write_stage(k.module,&k.source,naga::ShaderStage::Compute).unwrap(),
+                "metal"=>{
+                    let lib=out.join("typed.metallib");assert!(!lib.exists());
+                    let graph=blake3::hash(authored.as_bytes()).to_hex().to_string();
+                    let report=super::super::metal::compute_artifact(&k,&graph,&lib).unwrap();
+                    super::super::metal::compute_packet(&report,&fs::read(lib).unwrap()).unwrap()
+                },
+                _=>panic!("unsupported typed GPU test backend"),
+            };
+            let generated=compute::generated(k.cpu,k.width,&words);
+            fs::OpenOptions::new().write(true).create_new(true).open(out.join("generated.hue"))
+                .unwrap().write_all(generated.as_bytes()).unwrap();
+            let fixture=format!(r#"
+use std::gpu;
+use pkg::generated;
+{authored}
+@fn main()->i32{{
+    let mut status:i32=0;
+    let k=#gpu::prepare[generated,8,&mut status];
+    if k.is_null(){{return status;}}
+    let input:[u32;8]=[0,1,2,3,65535,65536,4294967295,123456789];
+    let mut output:[u32;8]=[0,0,0,0,0,0,0,0];
+    for repeat in 0..3{{
+        status=gpu::map(k,&input,&mut output);
+        if status!=gpu::ok(){{gpu::close(k);return status;}}
+        for i in 0..8{{if output[i]!=kernel(input[i],u32(i)){{gpu::close(k);return 1;}}}}
+    }}
+    gpu::close(k);
+    0
+}}
+"#);
+            fs::OpenOptions::new().write(true).create_new(true).open(out.join("main.hue"))
+                .unwrap().write_all(fixture.as_bytes()).unwrap();
+        });
+    }
+
+}

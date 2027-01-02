@@ -1,0 +1,41 @@
+use std::gpu;
+use pkg::algorithms;
+macro kernel { ($v:expr) => { $v } }
+fn kernel(value:u32,index:u32)->u32 {
+    let squared=value.wrapping_mul(value);
+    squared.wrapping_add(index)
+}
+fn increment(value:u32,index:u32)->u32 {
+    if value<4294967295 {return value+1;}
+    value
+}
+@fn main()->i32 {
+    let witness=#kernel[7];
+    #[assert(witness==7)];
+    let mut s:i32=0;
+    let k=#gpu::prepare_fn[kernel,8,&mut s];
+    if k.is_null(){return 1;}
+    let input:[u32;8]=[0,1,2,3,65535,65536,4294967295,123456789];
+    let mut output:[u32;8]=[0,0,0,0,0,0,0,0];
+    for repeat in 0..3 {
+        s=gpu::map(k,&input,&mut output);
+        if s!=gpu::ok(){gpu::close(k);return 2;}
+        for i in 0..8 {if output[i]!=kernel(input[i],u32(i)){gpu::close(k);return 3;}}
+    }
+    gpu::close(k);
+    let other=#gpu::prepare_fn[algorithms::mix,7,8,&mut s];
+    if other.is_null(){return 4;}
+    s=gpu::map(other,&input,&mut output);
+    gpu::close(other);
+    if s!=gpu::ok(){return 5;}
+    for i in 0..8{if output[i]!=algorithms::mix(input[i],u32(i)){return 6;}}
+    let guard=#gpu::prepare_fn[increment,7,8,&mut s];
+    if guard.is_null(){return 7;}
+    let values:[u32;8]=[0,4294967294,4294967295,1,2,4294967293,16,123456789];
+    s=gpu::map(guard,&values,&mut output);
+    gpu::close(guard);
+    if s!=gpu::ok(){return 8;}
+    for i in 0..8{if output[i]!=increment(values[i],u32(i)){return 9;}}
+    if output[0]!=1||output[1]!=4294967295||output[2]!=4294967295{return 10;}
+    0
+}

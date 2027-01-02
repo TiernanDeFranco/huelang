@@ -1,0 +1,49 @@
+use protocol::{Factory,Reader,Tagged,Pair,Optional,Auto,Partial};
+struct Counter {value:u32}
+struct Token {value:u32}
+struct Wide {value:u16}
+struct Boxed<T> {value:T}
+// A local homonym must not capture the declaration default.
+struct DefaultRecord {other:u8}
+impl Tagged for Token {fn tag(&self)->u32 {self.value}}
+impl Factory for Counter {
+    fn make(&self)->protocol::DefaultRecord {protocol::DefaultRecord{value:31}}
+}
+impl Reader<u32>[Token=Token] for Counter {
+    fn read(&self,input:u32)->u32 {input}
+    fn token(&self)->Token {Token{value:17}}
+}
+impl Pair for Wide {
+    fn first(&self)->u16 {self.value}
+    fn second(&self)->u16 {11}
+}
+impl Optional[_] for Counter {
+    fn next(&self)->Option<u32> {Option::Some(self.value)}
+}
+impl<T> Auto[_] for Boxed<T> {
+    fn get(&self)->T {self.value}
+}
+impl Auto for Wide {
+    fn get(&self)->u16 {self.value}
+}
+impl Partial[First=u32] for Counter {fn first_part(&self)->u32 {3} fn second_part(&self)->u16 {19}}
+fn part<P:Partial>(value:&P)->P[Second] {value.second_part()}
+fn read<R:Reader<u32>>(reader:&R)->R[Value] {reader.read(41)}
+fn token<R:Reader<u32>>(reader:&R)->R[Token] {reader.token()}
+fn make<F:Factory>(factory:&F)->F[Item] {factory.make()}
+fn automatic<A:Auto>(value:&A)->A[Item] {value.get()}
+fn first<P:Pair>(value:&P)->P[First] {value.first()}
+fn main()->i32 {
+    let c=Counter{value:37};
+    let w=Wide{value:19};
+    let b:Boxed<u16>=Boxed{value:23};
+    let x=read(&c);
+    let t=token(&c);
+    let d=make(&c);
+    let y=automatic(&w);
+    let z=automatic(&b);
+    let f=first(&w);
+    let opt=Optional::Counter::next(&c);
+    let v=match opt {Some(n)=>n,None=>0};
+    if x==41 && t.value==17 && d.value==31 && y==19 && z==23 && f==19 && v==37 && part(&c)==19 {0}else{1}
+}

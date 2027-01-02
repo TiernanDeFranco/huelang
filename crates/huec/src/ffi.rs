@@ -294,7 +294,7 @@ pub(crate) fn thread_data(ty: &Type) -> bool {
     fn closed(ty: &Type) -> bool {
         match ty {
             Type::Bool | Type::Char | Type::Int(_) | Type::CFloat(_) | Type::SlotKey => true,
-            Type::Record(r) => r.fields.iter().all(|f| closed(&f.ty)),
+            Type::Record(r) => r.enum_subset().is_none() && r.fields.iter().all(|f| closed(&f.ty)),
             Type::Inline(t, _) | Type::Simd(t, _) | Type::SimdMask(t, _) | Type::Option(t) => closed(t),
             _ => false,
         }

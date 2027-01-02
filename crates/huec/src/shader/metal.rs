@@ -2,7 +2,7 @@
 //! vertex/fragment pair with canonical draw data. Direct slots are the
 //! portable fallback; optional Tier 2 tables use native binding-array lowering.
 //! Portable u32 compute maps use their own fixed direct-buffer ABI; mesh is unsupported.
-use super::{compute, constants, dxil, graphics, graphics_with_reachable_draw, modules, parse_module, checked};
+use super::{compute, constants, dxil, graphics, graphics_with_reachable_draw, modules, parse_module, checked, Source};
 use naga::{back::msl, ShaderStage};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}, process::Command};
@@ -187,6 +187,9 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool, 
 // Publish only a complete SDK-produced MTLB. Both graphics and compute share
 // this offline path; failure leaves a previous artifact untouched.
 fn write_library(msl_text:&str,out:&Path)->Result<(Vec<u8>,String),String>{
+    write_library_with_fp(msl_text,out,false)
+}
+fn write_library_with_fp(msl_text:&str,out:&Path,strict_fp:bool)->Result<(Vec<u8>,String),String>{
     let version = tool(&["metal", "--version"])?;
     let parent = out.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let parent = parent.canonicalize().map_err(|e|e.to_string())?;
@@ -199,7 +202,11 @@ fn write_library(msl_text:&str,out:&Path)->Result<(Vec<u8>,String),String>{
     let lib=scratch.0.join("shader.metallib");
     fs::write(&msl, msl_text).map_err(|e|e.to_string())?;
     let text = |p: &Path| p.to_str().map(str::to_owned).ok_or("Metal work path is not UTF-8");
-    tool(&["metal","-std=macos-metal2.4","-c",&text(&msl)?,"-o",&text(&air)?])?;
+    if strict_fp {
+        tool(&["metal","-std=macos-metal2.4","-fno-fast-math","-ffp-contract=off","-c",&text(&msl)?,"-o",&text(&air)?])?;
+    }else {
+        tool(&["metal","-std=macos-metal2.4","-c",&text(&msl)?,"-o",&text(&air)?])?;
+    }
     tool(&["metallib",&text(&air)?,"-o",&text(&lib)?])?;
     let bytes=fs::read(&lib).map_err(|e|e.to_string())?;
     if bytes.len()>16*1024*1024 || !bytes.starts_with(b"MTLB") {
@@ -209,10 +216,13 @@ fn write_library(msl_text:&str,out:&Path)->Result<(Vec<u8>,String),String>{
     Ok((bytes,version))
 }
 
-fn compute_artifact(kernel:&compute::LoweredKernel,graph:&str,out:&Path)->Result<Value,String>{
+pub(super) fn compute_artifact(kernel:&compute::LoweredKernel,graph:&str,out:&Path)->Result<Value,String>{
+    compute_artifact_raw(&kernel.module,&kernel.source,kernel.width,graph,out,false,false)
+}
+fn compute_artifact_raw(module:&naga::Module,source:&Source,width:u32,graph:&str,out:&Path,strict_fp:bool,native16:bool)->Result<Value,String>{
     use naga::proc::{BoundsCheckPolicies,BoundsCheckPolicy::ReadZeroSkipWrite};
-    let module=&kernel.module;
-    let info=checked(module,&kernel.source).map_err(|e|e.to_string())?;
+    let caps=if native16{naga::valid::Capabilities::SHADER_INT16}else{naga::valid::Capabilities::empty()};
+    let info=super::checked_profile(module,source,caps).map_err(|e|e.to_string())?;
     let ep=module.entry_points.first().ok_or("missing Metal compute entry")?;
     let mut resources=msl::BindingMap::new();
     let mut size_slots=Vec::new();
@@ -225,7 +235,7 @@ fn compute_artifact(kernel:&compute::LoweredKernel,graph:&str,out:&Path)->Result
         resources.insert(rb,msl::BindTarget{buffer:Some(rb.binding as u8),mutable:rb.binding==1,..Default::default()});
         size_slots.push(rb.binding);
     }
-    if ep.stage!=ShaderStage::Compute||size_slots!=[0,1]||ep.workgroup_size!=[kernel.width,1,1]{
+    if ep.stage!=ShaderStage::Compute||size_slots!=[0,1]||ep.workgroup_size!=[width,1,1]{
         return Err("invalid Metal compute map reflection".into());
     }
     let mut opts=msl::Options{lang_version:(2,4),fake_missing_bindings:false,
@@ -237,15 +247,15 @@ fn compute_artifact(kernel:&compute::LoweredKernel,graph:&str,out:&Path)->Result
         vertex_pulling_transform:false,..Default::default()}).map_err(|e|e.to_string())?;
     let entry=translation.entry_point_names.into_iter().next().ok_or("missing Metal compute entry name")?
         .map_err(|e|format!("{e:?}"))?;
-    let(bytes,version)=write_library(&text,out)?;
-    Ok(json!({"kind":"compute","backend":"metal","binding_model":"direct","workgroup_size":kernel.width,
+    let(bytes,version)=write_library_with_fp(&text,out,strict_fp)?;
+    Ok(json!({"kind":"compute","backend":"metal","binding_model":"direct","workgroup_size":width,
         "bindings":[{"slot":0,"access":"read"},{"slot":1,"access":"read_write"}],
         "immediates_buffer":29,"sizes_buffer":30,"buffer_size_slots":[0,1],
         "entries":[{"stage":"compute","entry":entry}],"bytes":bytes.len(),
         "source_graph_blake3":graph,"metal_tool_version":version.trim(),
         "artifact_blake3":blake3::hash(&bytes).to_hex().to_string()}))
 }
-fn compute_packet(report:&Value,bytes:&[u8])->Result<Vec<u32>,String>{
+pub(super) fn compute_packet(report:&Value,bytes:&[u8])->Result<Vec<u32>,String>{
     let entry=report["entries"][0]["entry"].as_str().ok_or("missing Metal compute entry")?;
     if entry.is_empty()||entry.len()>255||!entry.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')
         ||bytes.len()>16*1024*1024||!bytes.starts_with(b"MTLB"){return Err("invalid Metal compute packet".into());}
@@ -300,6 +310,20 @@ fn packet(report:&Value,bytes:&[u8],stage:&str,native:bool)->Result<Vec<u32>,Str
     }
     Ok(words)
 }
+pub(super) fn typed_compute_words(module:&naga::Module,source:&Source,width:u32,graph:&str,strict_fp:bool,native16:bool)->Result<Vec<u32>,String>{
+    let identity=tool_identity()?;
+    let stamp=std::time::SystemTime::UNIX_EPOCH.elapsed().map_err(|e|e.to_string())?.as_nanos();
+    let work=std::env::temp_dir().join(format!("hue-metal-typed-{}-{stamp}",std::process::id()));
+    fs::create_dir(&work).map_err(|e|e.to_string())?;
+    let work=Scratch(work);let path=work.0.join("typed.metallib");
+    // The graph identity comes from exact current checked Hue IR, not source
+    // tokens or the generated CPU implementation.
+    let report=compute_artifact_raw(module,source,width,graph,&path,strict_fp,native16)?;
+    let data=fs::read(&path).map_err(|e|e.to_string())?;
+    if tool_identity()?!=identity{return Err("Apple shader toolchain changed during typed kernel emission".into());}
+    compute_packet(&report,&data)
+}
+
 pub(super) fn imported_module(path:&Path,root:&Path,source:&str,identity:&str)->Result<String,String>{
     use std::fmt::Write;
     let composed=modules::compose(path,root).map_err(|e|e.to_string())?;

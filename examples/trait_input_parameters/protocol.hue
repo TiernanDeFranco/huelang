@@ -1,0 +1,17 @@
+pub trait Tagged {pub fn tag(&self)->u32;}
+pub struct DefaultRecord {pub value:u32}
+pub trait Convert<Input:Copy=u32>[Out:Copy=Input] {
+    pub fn convert(&self,input:Input)->Out;
+}
+pub trait Join<Left:Copy=u32,Right:Copy=Left>[Out=Right] {
+    pub fn join(&self,left:Left,right:Right)->Out;
+}
+pub trait Plain<Input:Copy=u32> {
+    pub fn plain(&self,input:Input)->Input;
+}
+pub trait TaggedInput<Input:Tagged> {
+    pub fn tagged(&self,input:Input)->u32;
+}
+pub trait Factory<Input:Copy=DefaultRecord>[Out=Input] {
+    pub fn create(&self,input:Input)->Out;
+}

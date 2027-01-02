@@ -298,7 +298,7 @@ fn proofs_require_verified_guarantees_and_live_caller_facts() {
             "HUE-T012",
         ),
         (
-            "spec fn Model(n: i32) -> i32 = n; fn bad() -> i32 { #Model[1] }",
+            "spec fn Model(n: i32) -> i32 = n; fn bad() -> i32 { #Model(1) }",
             "HUE-T002",
         ),
         (
@@ -306,7 +306,7 @@ fn proofs_require_verified_guarantees_and_live_caller_facts() {
             "HUE-M007",
         ),
         (
-            "contract Positive(n: i32) req: [n > 0] ens: [n > 0] {} fn runtime(n: i32) -> i32 req: [n > 0] { #[assert(Positive(n))]; n } fn staged() -> i32 { #runtime[1] }",
+            "contract Positive(n: i32) req: [n > 0] ens: [n > 0] {} fn runtime(n: i32) -> i32 req: [n > 0] { #[assert(Positive(n))]; n } fn staged() -> i32 { #runtime(1) }",
             "HUE-C002",
         ),
         (

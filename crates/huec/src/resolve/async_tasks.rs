@@ -375,6 +375,7 @@ pub(super) fn lower(
             ItemKind::Impl(ImplDecl {
                 associated: None,
                 plain_generics: Vec::new(), plain_capacity: None,
+                generic_parameters:Vec::new(),where_predicates:Vec::new(),
                 trait_ty: Type {
                     kind: T::Generic(path(&["std", "task", "Task"]), vec![result]),
                     span,

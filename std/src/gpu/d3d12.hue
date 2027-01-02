@@ -1,0 +1,12 @@
+//! Internal target-specific adapter over the existing real offscreen provider.
+#[target(Windows)]
+use C "../render/native/hue_d3d12.c";
+#[target(Windows)]
+use C "../window/native.c";
+#[target(Windows)]
+use C "native/map_d3d12.c";
+use std::gpu::{Kernel,close};
+#[target(Windows)]
+pub trusted ffi @fn prepare(words: &[u32], width: u32, capacity: u32, status: &mut i32) -> Kernel
+    symbol: "hue_gpu_prepare_d3d12"
+    effects: [Alloc, Dealloc, Read(words), Write(status), Acquire(close)];

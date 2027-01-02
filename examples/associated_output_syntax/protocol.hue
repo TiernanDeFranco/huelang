@@ -1,0 +1,8 @@
+pub trait Iterator[Item] {
+    pub fn next(&self) -> Item;
+}
+
+pub trait Pair[First, Second] {
+    pub fn first(&self) -> First;
+    pub fn second(&self) -> Second;
+}

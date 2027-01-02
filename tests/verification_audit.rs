@@ -235,7 +235,7 @@ fn trust_cannot_silence_false_unrelated_or_unsafe_claims_or_supply_staged_proof(
     for source in [
         r#"contract Bad(i: usize) ens: [i < 4] { #[trust(i < 4, reason = "fake")]; }"#,
         r#"fn foo(i: usize) -> usize { #[trust(i < 4, reason = "device")]; i }
-            fn main() { let x = #foo[1]; }"#,
+            fn main() { let x = #foo(1); }"#,
         r#"fn main() { let i = #{ #[trust(1 < 4, reason = "stage")]; 1 }; }"#,
     ] {
         let fixture = Fixture::new(source);

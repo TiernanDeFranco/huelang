@@ -585,7 +585,7 @@ impl Loader<'_> {
                 self.project.inherent_methods.by_receiver.entry(name.clone()).or_default().entry(key.1.clone()).or_default();
                 function.trait_bound=Some(bound.clone());
                 let template=self.project.bound_functions.len();
-                self.project.bound_functions.push(BoundFunction{module,function,span:method.span,instances:BTreeMap::new(),explicit_receiver:associated,pair_instances:BTreeMap::new(),pair_input:None,pair_traits:None,pair_demands:Default::default(),pair_unknown_demand:false});
+                self.project.bound_functions.push(BoundFunction{module,function,span:method.span,instances:BTreeMap::new(),rejected_associated_witnesses:BTreeMap::new(),explicit_receiver:associated,pair_instances:BTreeMap::new(),pair_input:None,pair_traits:None,pair_witnesses:Default::default(),pair_demands:Default::default(),pair_unknown_demand:false});
                 self.project.inherent_methods.bound.entry(key).or_default().push(BoundMethod{head:head.clone(),template,module,visibility,declared,span:method.span,associated});
                 continue;
             }

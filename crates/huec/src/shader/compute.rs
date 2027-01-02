@@ -146,7 +146,7 @@ pub fn run_cpu(capacity: u32, data: &[u32], output: &mut [u32]) -> i32
 
 // Name intermediate scalar values once to keep the size linear even when a
 // consumer repeatedly squares the previous value. Never splice source tokens.
-fn host(module: &Module, name: &str) -> Option<String> {
+pub(super) fn host(module: &Module, name: &str) -> Option<String> {
     let (_, f) = module
         .functions
         .iter()

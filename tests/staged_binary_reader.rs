@@ -53,7 +53,7 @@ fn warm_layout_edits_recheck_the_decoder() {
 
 #[test]
 fn invalid_schema_and_unguarded_input_fail_for_different_reasons() {
-    let bad_layout = SOURCE.replace("#wire_layout[$slot, 2, 4]", "#wire_layout[$slot, 2, 3]");
+    let bad_layout = SOURCE.replace("#wire_layout($slot, 2, 4)", "#wire_layout($slot, 2, 3)");
     assert_ne!(bad_layout, SOURCE);
     let layout = check(&mut Session::one_shot(), &bad_layout);
     assert!(

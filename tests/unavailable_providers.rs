@@ -50,18 +50,18 @@ fn constant_dead_branch_is_not_reachable_and_ctfe_is_a_real_use(){
  let f=Fixture::new(&format!("{DECL} fn main()->i32{{if false{{let n=Clock::now();}} 0}}"));
  let mut s=Session::default();s.set_source_os(SourceOs::Linux);
  let c=f.check(&mut s);assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);assert!(native::emit(&c).is_ok());
- f.write("main.hue",&format!("{DECL} fn get()->u32{{Clock::now()}} fn main()->i32{{let n=#get[];if n==42{{0}}else{{1}}}}"));
+ f.write("main.hue",&format!("{DECL} fn get()->u32{{Clock::now()}} fn main()->i32{{let n=#get();if n==42{{0}}else{{1}}}}"));
  assert_missing(&f.check(&mut s));
 }
 #[test]
 fn warm_target_change_and_body_edit_do_not_reuse_unavailable_or_staged_proof(){
- let f=Fixture::new(&format!("{DECL} {IMPL} fn get()->u32{{Clock::now()}} fn main()->i32{{let n=#get[];if n==42{{0}}else{{1}}}}"));
+ let f=Fixture::new(&format!("{DECL} {IMPL} fn get()->u32{{Clock::now()}} fn main()->i32{{let n=#get();if n==42{{0}}else{{1}}}}"));
  let mut s=Session::default();s.set_source_os(SourceOs::Windows);
  let c=f.check(&mut s);assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
  let win=native::emit(&c).unwrap().units;
  s.set_source_os(SourceOs::Linux);assert_missing(&f.check(&mut s));
  s.set_source_os(SourceOs::Windows);let c=f.check(&mut s);assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);assert_eq!(native::emit(&c).unwrap().units,win);
- f.write("main.hue",&format!("{DECL} {} fn get()->u32{{Clock::now()}} fn main()->i32{{let n=#get[];if n==42{{0}}else{{1}}}}",IMPL.replace("42","17")));
+ f.write("main.hue",&format!("{DECL} {} fn get()->u32{{Clock::now()}} fn main()->i32{{let n=#get();if n==42{{0}}else{{1}}}}",IMPL.replace("42","17")));
  let c=f.check(&mut s);assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);assert_ne!(native::emit(&c).unwrap().units,win);
 }
 #[test]

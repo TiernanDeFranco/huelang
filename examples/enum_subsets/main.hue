@@ -1,0 +1,89 @@
+struct Vec2 { x:i32, y:i32 }
+enum Shot {
+    Aiming { target: Vec2, ready: bool },
+    Finished,
+    Moving(Vec2, i32),
+    Idle,
+}
+
+type ActiveShot = Shot[Aiming, Moving];
+
+impl Shot::Aiming {
+    fn position(&self)->i32 { self.target.x }
+}
+impl Shot::Moving {
+    fn position(&self)->i32 { self.0.x }
+}
+impl Shot {
+    fn common(self)->i32 { 7 }
+}
+fn update(shot: Shot[Aiming, Moving])->i32 {
+    shot.position()
+}
+fn read(shot: ActiveShot)->i32 {
+    match shot {
+        Shot::Aiming { target, ready: _ } => target.x,
+        Shot::Moving(p, _) => p.x,
+    }
+}
+fn maybe_idle(shot:Shot[Aiming,Idle])->i32{
+    match shot {
+        Shot::Aiming{target,ready:_}=>target.x,
+        Shot::Idle=>0,
+    }
+}
+fn checked(shot:Shot)->ActiveShot
+    req:[shot is Shot::Aiming || shot is Shot::Moving]
+{
+    shot
+}
+fn guarded(shot:Shot)->i32 {
+    if shot is Shot::Aiming || shot is Shot::Moving {
+        let active:ActiveShot=shot;
+        return update(active);
+    }
+    0
+}
+fn reordered(shot:Shot[Moving,Aiming])->ActiveShot { shot }
+fn parent(shot:ActiveShot)->Shot { shot }
+fn full(shot:Shot[Idle,Moving,Finished,Aiming])->Shot {shot}
+fn singleton(shot:Shot[Aiming])->Shot::Aiming {shot}
+fn independent_copy(mut original:Shot)->i32 {
+    if original is Shot::Aiming || original is Shot::Moving {
+        let copy:ActiveShot=original;
+        let alias=&mut original;
+        *alias=Shot::Idle;
+        return read(copy);
+    }
+    0
+}
+
+enum Value<T> { Absent, Found(T), Stopped, Selected { value:T } }
+fn value<T:Copy>(item:Value<T>[Found,Selected])->T {
+    match item {
+        Value::Found(x)=>x,
+        Value::Selected{value}=>value,
+    }
+}
+fn main()->i32 {
+    let initial:ActiveShot=Shot::Aiming{target:Vec2{x:13,y:9},ready:true};
+    let other:Shot[Moving,Aiming]=Shot::Moving(Vec2{x:42,y:11},3);
+    let copied=reordered(other);
+    let widened:Shot=copied;
+    let extracted:Shot::Aiming=Shot::Aiming{target:Vec2{x:13,y:9},ready:true};
+    let single:Shot[Aiming]=extracted;
+    let data:Value<i32>[Found,Selected]=Value::Selected{value:17};
+    let checked_value=checked(initial);
+    let full_value=full(widened);
+    let a=read(checked_value);
+    let b=update(copied);
+    let c=independent_copy(full_value);
+    let d=guarded(Shot::Idle);
+    let e=copied.common();
+    let f=value(data);
+    let single_exact=singleton(single);
+    let g=single_exact.target.x;
+    let h=maybe_idle(Shot::Idle);
+    #[assert(size_of::<Shot>() == size_of::<Shot[Aiming,Moving]>() )];
+    if a==13&&b==42&&c==42&&d==0&&e==7&&f==17&&g==13&&h==0 {0}else{1}
+}

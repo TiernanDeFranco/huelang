@@ -1,0 +1,7 @@
+pub trait Graph<Input>[Node] {
+    pub fn node(&self,input:Input)->Node;
+}
+pub fn get<G:Graph<u32>>(value:&G)->G[Node] {value.node(7)}
+pub fn get32<G:Graph<u32>[Node=u32]>(value:&G)->G[Node] {value.node(11)}
+pub fn get16<G:Graph<u32>[Node=u16]>(value:&G)->G[Node] {value.node(13)}
+pub fn forward<G:Graph<u32>>(value:&G)->G[Node] {get(value)}

@@ -38,7 +38,44 @@ fn hex(s: &str) -> bool {
 fn id_ok(s: &str) -> bool {
     s.split_once('-').is_some_and(|(a, b)| hex(a) && hex(b))
 }
+/// A managed portable executable carries its own data-root location. Infer
+/// only the manager's exact version directory layout with a validated running
+/// manifest and recognized current pointer. The executing package need not be
+/// the currently activated one (an update may have occurred after launch).
+fn managed_data_root(actual: &Path) -> Result<Option<PathBuf>> {
+    if actual.file_name().and_then(|n| n.to_str()) != Some(EXE) {
+        return Ok(None);
+    }
+    let Some(package) = actual.parent() else { return Ok(None) };
+    let Some(id) = package.file_name().and_then(|n| n.to_str()) else { return Ok(None) };
+    if !id_ok(id) || id.split_once('-').map(|(build, _)| build) != Some(env!("HUE_PROOF_BUILD")) {
+        return Ok(None);
+    }
+    let Some(tools) = package.parent() else { return Ok(None) };
+    if tools.file_name().and_then(|n| n.to_str()) != Some("toolchains") {
+        return Ok(None);
+    }
+    let Some(root) = tools.parent() else { return Ok(None) };
+    checked_dir(root)?;
+    checked_dir(tools)?;
+    checked_dir(package)?;
+    let manifest: Value = serde_json::from_slice(&read_small(&package.join("hue-portable.json"), 64 * 1024)?)
+        .map_err(|e| format!("invalid managed running manifest: {e}"))?;
+    if manifest["format"] != 2 || manifest["version"] != env!("CARGO_PKG_VERSION")
+        || manifest["compiler_build"] != env!("HUE_PROOF_BUILD")
+        || manifest["std_sha256"] != env!("HUE_STD_SHA256") {
+        return Err("managed running package manifest does not match compiler".into());
+    }
+    if current_id(root)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(root.to_owned()))
+}
+
 fn data_root() -> Result<PathBuf> {
+    if let Some(root) = managed_data_root(&hue::installation::executable_path()?)? {
+        return Ok(root);
+    }
     let abs = |n| {
         env::var_os(n)
             .map(PathBuf::from)

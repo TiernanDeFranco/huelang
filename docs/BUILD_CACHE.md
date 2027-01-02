@@ -54,6 +54,20 @@ graphs, changes to symbol numbering or synthetic sources may prevent reuse.
 Conditional, unchecked, and rejected proofs are not persisted as independent
 proofs. The checker still applies all current policies to restored facts.
 
+The automatic shared-cache policy re-verifies a narrowly bounded class of tiny
+constant scalar leaf bodies instead of persisting them. They have no inputs,
+calls, contracts, mutable storage, branches, loops, references, heap, foreign
+or staged operations, and only small straight-line scalar expressions.
+This is a cache admission decision, not a proof shortcut: the ordinary
+verifier runs on each one-shot invocation. If all relevant bodies qualify,
+the proof snapshot is not opened or modified. In mixed projects, other
+eligible proofs retain normal lookup and publication. Cache reports include
+`skipped_cheap` and, when no snapshot was opened, `bypassed_cheap`.
+Explicit `--shared-cache`, `--proof-cache`, `--proof-cache-budget`,
+`--cache-explain`, and in-process repeated checks keep the existing cache
+policy. Existing snapshots are not deleted by this admission decision.
+
+
 For ordinary closed leaf functions in a shared cache, in modules with at least
 128 resolved functions, a length-changing edit
 before the function can no longer invalidate its otherwise identical proof

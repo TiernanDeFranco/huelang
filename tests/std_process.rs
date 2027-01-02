@@ -459,7 +459,7 @@ fn float_format_independent_ieee_roundtrip_oracle(){
 #[test]
 fn unicode_character_to_integer_cast_proves_range(){
     let s=Scratch::new();
-    let (ok,r)=verify(&s.source("fn code(c:char)->u32{u32(c)} fn main()->i32{let n=#code['\u{2603}'];if n==9731{0}else{1}}"));
+    let (ok,r)=verify(&s.source("fn code(c:char)->u32{u32(c)} fn main()->i32{let n=#code('\u{2603}');if n==9731{0}else{1}}"));
     assert!(ok,"{}",r["diagnostics"]);
     let (ok,r)=verify(&s.source("fn narrow(c:char)->u8{u8(c)} fn main()->i32{0}"));
     assert!(!ok,"{}",r["diagnostics"]);assert!(r["diagnostics"].to_string().contains("HUE-M007"));

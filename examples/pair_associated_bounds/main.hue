@@ -1,0 +1,16 @@
+use protocol::{Graph,both};
+use model::Counter;
+use a as A;
+use b as B;
+use impl A::Graph<u32> for Counter;
+use impl A::Graph<u16> for Counter;
+struct Boxed<T>{value:T}
+impl<T> Graph<T>[Node=T] for Boxed<T>{fn node(self,input:T)->T{self.value}}
+fn main()->i32{
+    let counter=Counter{value:0};
+    let (x,y)=both(counter,counter);
+    let a:Boxed<u32>=Boxed{value:37};
+    let b:Boxed<u16>=Boxed{value:41};
+    let (z,w)=both(a,b);
+    if x==7&&y==11&&z==37&&w==41{0}else{1}
+}

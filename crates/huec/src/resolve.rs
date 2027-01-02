@@ -79,10 +79,12 @@ pub(crate) struct BoundFunction {
     pub(crate) function: Function,
     pub(crate) span: Span,
     pub(crate) instances: BTreeMap<String, Vec<usize>>,
+    pub(crate) rejected_associated_witnesses: BTreeMap<String,Vec<usize>>,
     pub(crate) explicit_receiver: bool,
     pub(crate) pair_instances: BTreeMap<(String,String),Vec<usize>>,
     pub(crate) pair_input: Option<usize>,
-    pair_traits:Option<(usize,usize)>,
+    pair_traits:Option<((usize,Vec<String>),(usize,Vec<String>))>,
+    pub(crate) pair_witnesses:[BTreeMap<String,Vec<(usize,bool)>>;2],
     pair_demands: BTreeSet<(String,String)>,
     pair_unknown_demand: bool,
 }
@@ -120,6 +122,7 @@ struct ResolvedImpl {
     receiver_key: String,
     instance: BoundInstance,
     associated_output: Option<Vec<syntax::Type>>,
+    associated_inputs: Vec<syntax::Type>,
 }
 
 /// The outer selector is not an executable function. Inner witnesses are
@@ -158,6 +161,10 @@ pub struct ModuleInfo {
     root: usize,
     pub file: usize,
     names: BTreeMap<String, Binding>,
+    macro_names: BTreeMap<String, Binding>,
+    // Aliases are not classified until the imported path has resolved.
+    // One spelling may import both namespaces, or two distinct imports.
+    import_names: BTreeMap<String, Vec<Binding>>,
     children: BTreeMap<String, Binding>,
     namespace: bool,
     directory: Option<PathBuf>,
@@ -230,6 +237,8 @@ pub struct Project {
     pub functions: Vec<FunctionEntry>,
     pub(crate) simd_adds: BTreeMap<usize, (SimdAdd, Span)>,
     pub(crate) bound_functions: Vec<BoundFunction>,
+    pub(crate) associated_copy_checks:Vec<(usize,syntax::Type,String,Span)>,
+    associated_trait_checks:Vec<associated::OutputTraitCheck>,
     value_functions: Vec<value_generics::Template>,
     value_requests: std::sync::Mutex<std::collections::BTreeSet<ValueRequest>>,
     open_bound_traits:BTreeSet<usize>,
@@ -317,7 +326,7 @@ pub struct Project {
     inherent_methods: inherent::Methods,
     scoped: scoped::Scopes,
     imports: Vec<Import>,
-    imported: Vec<Result<(Target, Visibility), String>>,
+    imported: Vec<[Result<(Target, Visibility), String>; 2]>,
 }
 
 #[derive(Debug, Default)]
@@ -325,6 +334,15 @@ pub struct CModule {
     pub sources: Vec<(PathBuf, Span)>,
     pub headers: Vec<(PathBuf, Span)>,
     pub blocks: Vec<syntax::CSource>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameNamespace { Value, Macro }
+impl NameNamespace {
+    fn index(self) -> usize { match self { Self::Value => 0, Self::Macro => 1 } }
+    fn accepts(self, target: Target) -> bool {
+        matches!(target, Target::Macro(_)) == (self == Self::Macro)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -619,6 +637,20 @@ impl Project {
         self.modules[module].root == 0
     }
 
+    pub(crate) fn lookup_gpu_function(&self,module:usize,path:&[String])->Result<usize,String>{
+        let (Target::Function(id),_)=self.lookup(module,path)? else {
+            return Err("GPU prepare_fn requires an ordinary statically named function".into());
+        };
+        let entry=&self.functions[id];
+        if entry.trait_contract.is_some()||entry.bound_instance.is_some()
+            ||entry.function.kind!=syntax::FunctionKind::Runtime
+            ||entry.function.origin!=syntax::FunctionOrigin::Authored
+            ||!entry.function.generics.is_empty()||!entry.function.value_params.is_empty(){
+            return Err("GPU prepare_fn requires a concrete ordinary function".into());
+        }
+        Ok(id)
+    }
+
     pub fn lookup_function(&self, module: usize, path: &[String]) -> Result<usize, String> {
         let (target, _) = match self.lookup(module, path) {
             Ok(target) => target,
@@ -900,7 +932,19 @@ impl Project {
     }
 
     fn lookup(&self, module: usize, path: &[String]) -> Result<(Target, Visibility), String> {
-        self.resolve_path(module, path, None, |import| self.imported[import].clone())
+        self.lookup_namespace(module, path, NameNamespace::Value)
+    }
+
+    fn lookup_macro(&self, module: usize, path: &[String]) -> Result<(Target, Visibility), String> {
+        self.lookup_namespace(module, path, NameNamespace::Macro)
+    }
+
+    fn lookup_namespace(&self, module: usize, path: &[String], namespace: NameNamespace)
+        -> Result<(Target, Visibility), String> {
+        self.resolve_path(module, path, None, namespace,
+            |import, lane| self.imported.get(import)
+                .map(|result| result[lane.index()].clone())
+                .unwrap_or_else(|| Err("unresolved import".into())))
     }
 
     pub(crate) fn lookup_existential_trait(&self, module: usize, path: &[String]) -> Option<usize> {
@@ -1007,7 +1051,11 @@ impl Project {
             })?;
         let (trait_id, _) = selector;
         let trait_name = &self.traits[trait_id].declaration.name;
-        let arity = self.traits[trait_id].declaration.generics.len();
+        let decl=&self.traits[trait_id].declaration;
+        let input_arity=decl.input_generics().len();
+        let arity=if decl.associated.is_some() && input_arity>0 && path.arguments.len()==input_arity {
+            input_arity
+        } else { decl.generics.len() };
         let arguments = self
             .trait_argument_keys(module, &path.arguments, arity, None)
             .ok_or_else(|| {
@@ -1088,7 +1136,13 @@ impl Project {
             .flatten()
             .filter(|entry| {
                 (target_name.is_none() || entry.target_name == target_name)
-                    && arguments.is_none_or(|args| entry.arguments == args)
+                    && arguments.is_none_or(|args| {
+                        let declaration=&self.traits[trait_id].declaration;
+                        let input_arity=declaration.input_generics().len();
+                        if declaration.associated.is_some() {
+                            args.get(..input_arity).is_some_and(|inputs|entry.arguments.get(..input_arity)==Some(inputs))
+                        } else { entry.arguments==args }
+                    })
                     && self.implementation_visible(module, entry.implementation, provider)
             });
         let mut denied = None;
@@ -1125,6 +1179,11 @@ impl Project {
                 "'{}' matches more than one implementation. Select one with {selector} for named concrete targets",
                 spelling()
             ).into());
+        }
+        let decl=&self.traits[trait_id].declaration;
+        let input_arity=decl.input_generics().len();
+        if decl.associated.is_some() && arguments.is_some_and(|args|args.len()>input_arity && first.arguments!=args) {
+            return Err("selected implementation does not satisfy its associated output constraint".to_owned().into());
         }
         Ok(first.function)
     }
@@ -1198,14 +1257,96 @@ impl Project {
         }
     }
 
+    // Resolve the terminal namespace only. Every prefix is an ordinary
+    // module/type path. Look at all provisional imports in this spelling,
+    // rather than treating the first parsed alias as both namespaces.
+    fn resolve_component(
+        &self, from: usize, current: usize, name: &str, first: bool,
+        skip: Option<usize>, namespace: NameNamespace,
+        import: &mut impl FnMut(usize, NameNamespace) -> Result<(Target, Visibility), String>,
+    ) -> Result<(Target, Visibility), String> {
+        let scope = &self.modules[current];
+        let mut rejected = None;
+        let mut local = |owner: usize, exported_only: bool| -> Result<Option<(Target, Visibility)>, String> {
+            let module = &self.modules[owner];
+            let names = if namespace == NameNamespace::Macro { &module.macro_names } else { &module.names };
+            let direct = names.get(name).filter(|binding| matches!(binding.symbol, Symbol::Definition(_)));
+            let aliases = module.import_names.get(name).into_iter().flatten();
+            let mut found = None;
+            for binding in direct.into_iter().chain(aliases) {
+                if exported_only && !binding.visibility.is_exported() { continue; }
+                let (target, visibility) = match binding.symbol {
+                    Symbol::Definition(target) => (target, binding.visibility),
+                    Symbol::Import(id) => {
+                        if Some(id) == skip { continue; }
+                        match import(id, namespace) {
+                            Ok((target, visibility)) => (target, if owner == from && skip.is_some() {
+                                visibility
+                            } else { binding.visibility.min(visibility) }),
+                            Err(error) => { if rejected.is_none() { rejected = Some(error); } continue; }
+                        }
+                    }
+                };
+                if !namespace.accepts(target) { continue; }
+                if !self.visible(from, owner, binding.visibility) {
+                    return Err(format!("'{}::{name}' {}", self.qualified_module(owner), binding.visibility.denial()));
+                }
+                if found.is_some() {
+                    return Err(format!("ambiguous {} name '{name}' in module '{}'",
+                        if namespace == NameNamespace::Macro { "macro" } else { "ordinary" },
+                        self.qualified_module(owner)));
+                }
+                found = Some((target, visibility));
+            }
+            Ok(found)
+        };
+        if let Some(target) = local(current, false)? { return Ok(target); }
+        if namespace == NameNamespace::Value && first && self.ambiguous_module_start(from, name) {
+            return Err(format!("ambiguous module path '{name}': a dependency and a package module share this name. Use pkg:: for the local module or dep:: for the dependency"));
+        }
+        if namespace == NameNamespace::Value && let Some(binding) = scope.children.get(name) {
+            if !self.visible(from, current, binding.visibility) {
+                return Err(format!("'{}::{name}' {}", self.qualified_module(current), binding.visibility.denial()));
+            }
+            if let Symbol::Definition(target) = binding.symbol { return Ok((target, binding.visibility)); }
+        }
+        if scope.namespace && self.extern_packages.get(&scope.name) == Some(&scope.root)
+            && self.namespaces[&scope.root] == current
+            && let Some(target) = local(scope.root, true)? {
+            return Ok(target);
+        }
+        if namespace == NameNamespace::Value && first {
+            let root = self.root_namespace(current);
+            if let Some(binding) = self.modules[root].children.get(name) {
+                if !self.visible(from, root, binding.visibility) {
+                    return Err(format!("'{}::{name}' {}", self.qualified_module(root), binding.visibility.denial()));
+                }
+                if let Symbol::Definition(target) = binding.symbol { return Ok((target, binding.visibility)); }
+            }
+            if let Some(dependency) = self.dependency(current, name) {
+                return Ok((Target::Module(dependency), Visibility::Export));
+            }
+        }
+        Err(rejected.unwrap_or_else(|| {
+            if Some(current) == self.os_module {
+                format!("operating-system service 'std::os::{name}' is not implemented by this frontend")
+            } else if self.extern_packages.contains_key(name) && first {
+                format!("package '{name}' is not a direct dependency")
+            } else {
+                format!("no {} '{name}' in module '{}'", if namespace == NameNamespace::Macro { "macro" } else { "item" }, self.qualified_module(current))
+            }
+        }))
+    }
+
     fn resolve_path(
         &self,
         from: usize,
         path: &[String],
         skip_import: Option<usize>,
-        mut import: impl FnMut(usize) -> Result<(Target, Visibility), String>,
+        namespace: NameNamespace,
+        mut import: impl FnMut(usize, NameNamespace) -> Result<(Target, Visibility), String>,
     ) -> Result<(Target, Visibility), String> {
-        self.resolve_path_inner(from, path, skip_import, &mut import, 0)
+        self.resolve_path_inner(from, path, skip_import, namespace, &mut import, 0)
     }
 
     fn resolve_path_inner(
@@ -1213,55 +1354,26 @@ impl Project {
         from: usize,
         path: &[String],
         skip_import: Option<usize>,
-        import: &mut impl FnMut(usize) -> Result<(Target, Visibility), String>,
+        namespace: NameNamespace,
+        import: &mut impl FnMut(usize, NameNamespace) -> Result<(Target, Visibility), String>,
         depth: usize,
     ) -> Result<(Target, Visibility), String> {
         if depth >= 128 {
             return Err("type alias cycle or dependency chain exceeds the resolver limit".into());
         }
         if let Some(qualified) = modules::numeric_type_path(path) {
-            return self.resolve_path_inner(from, &qualified, skip_import, import, depth + 1);
+            return self.resolve_path_inner(from, &qualified, skip_import, namespace, import, depth + 1);
         }
         let (mut current, offset) = self.path_start(from, path)?;
         let mut components = path[offset..].iter().peekable();
         if components.peek().is_none() && offset != 0 {
+            if namespace == NameNamespace::Macro { return Err("module path does not name a macro".into()); }
             return Ok((Target::Module(current), Visibility::Export));
         }
         while let Some(component) = components.next() {
             let first = offset == 0 && components.len() + 1 == path.len();
-            if first && self.ambiguous_module_start(from, component, skip_import) {
-                return Err(format!(
-                    "ambiguous module path '{component}': a dependency and a package module share this name. Use pkg:: for the local module or dep:: for the dependency"
-                ));
-            }
-            let (owner, binding) = self.path_binding(current, component, first, skip_import).ok_or_else(|| {
-                if Some(current) == self.os_module {
-                    format!("operating-system service 'std::os::{component}' is not implemented by this frontend")
-                } else if self.extern_packages.contains_key(component) && first {
-                    format!("package '{component}' is not a direct dependency")
-                } else {
-                    format!("no item '{component}' in module '{}'", self.qualified_module(current))
-                }
-            })?;
-            if !self.visible(from, owner, binding.visibility) {
-                return Err(format!(
-                    "'{}::{component}' {}",
-                    self.qualified_module(owner),
-                    binding.visibility.denial()
-                ));
-            }
-            let (target, ceiling) = match binding.symbol {
-                Symbol::Definition(target) => (target, binding.visibility),
-                Symbol::Import(index) => {
-                    let (target, visibility) = import(index)?;
-                    let ceiling = if owner == from && skip_import.is_some() {
-                        visibility
-                    } else {
-                        binding.visibility.min(visibility)
-                    };
-                    (target, ceiling)
-                }
-            };
+            let lane = if components.peek().is_none() { namespace } else { NameNamespace::Value };
+            let (target, ceiling) = self.resolve_component(from, current, component, first, skip_import, lane, import)?;
             // The standard library may discover hosted helpers without an application
             // actually importing them. Reject OS access at the application boundary.
             if matches!(target, Target::Module(module) if Some(module) == self.os_module)
@@ -1301,8 +1413,11 @@ impl Project {
                     break;
                 };
                 next = self
-                    .resolve_path_inner(*owner, path, None, import, hops + 1)?
+                    .resolve_path_inner(*owner, path, None, NameNamespace::Value, import, hops + 1)?
                     .0;
+            }
+            if namespace == NameNamespace::Macro && !matches!(next, Target::Module(_)) {
+                return Err(format!("'{component}' is not a module; macros have no associated member lookup"));
             }
             match next {
                 Target::Module(index) => current = index,
@@ -1412,7 +1527,7 @@ impl Project {
                     }
                     return Ok((
                         Target::Variant(id, index),
-                        binding.visibility.min(visibility),
+                        ceiling.min(visibility),
                     ));
                 }
                 Target::Trait(_)
@@ -1893,7 +2008,7 @@ fn standard_override_entry(path: &Path) -> Result<PathBuf, String> {
 impl Project {
     fn method_bound_trait(&self,module:usize,bound:&syntax::Type)->Option<usize> {
         let (path,args)=traits::trait_reference(bound)?;
-        if !args.is_empty(){return None;}
+        if !args.is_empty() || matches!(&bound.kind,syntax::TypeKind::AssociatedRef { .. }){return None;}
         match self.lookup(module,path).ok()?.0 {
             Target::Trait(id) if self.traits[id].declaration.generics.is_empty()
                 && self.traits[id].declaration.associated.is_none()
@@ -2076,12 +2191,13 @@ impl Loader<'_> {
             .syntax_module
             .filter(|_| self.project.std_root.is_some())
             .map(|module| {
-                self.project.modules[module]
-                    .names
-                    .iter()
+                let scope = &self.project.modules[module];
+                scope.names.iter().chain(scope.macro_names.iter())
                     .filter(|(_, binding)| binding.visibility.is_exported())
                     .map(|(name, _)| name.to_owned())
-                    .collect::<Vec<_>>()
+                    .chain(scope.import_names.iter().filter(|(_, aliases)| aliases.iter().any(|binding| binding.visibility.is_exported()))
+                        .map(|(name, _)| name.clone()))
+                    .collect::<BTreeSet<_>>()
             });
         for (module, visibility, span) in requests {
             let Some(names) = &names else {
@@ -2121,9 +2237,13 @@ impl Loader<'_> {
                     continue;
                 }
             };
-            let names = self.project.modules[target].names.iter()
+            let scope = &self.project.modules[target];
+            let names = scope.names.iter().chain(scope.macro_names.iter())
                 .filter(|(_, binding)| binding.visibility.is_exported())
-                .map(|(name, _)| name.clone()).collect::<Vec<_>>();
+                .map(|(name, _)| name.clone())
+                .chain(scope.import_names.iter().filter(|(_, aliases)| aliases.iter().any(|binding| binding.visibility.is_exported()))
+                    .map(|(name, _)| name.clone()))
+                .collect::<BTreeSet<_>>();
             let mut entry_path = vec!["dep".to_owned(), package.clone()];
             entry_path.extend(self.project.module_path(target));
             for name in names {
@@ -2165,6 +2285,8 @@ impl Loader<'_> {
             root,
             file: 0,
             names: BTreeMap::new(),
+            macro_names: BTreeMap::new(),
+            import_names: BTreeMap::new(),
             children: BTreeMap::new(),
             namespace: false,
             directory: None,
@@ -2811,8 +2933,9 @@ impl Loader<'_> {
                                     function,
                                     span,
                                     instances: BTreeMap::new(),
+                                    rejected_associated_witnesses:BTreeMap::new(),
                                     explicit_receiver: false,
-                                    pair_instances:BTreeMap::new(),pair_traits:None,pair_demands:BTreeSet::new(),pair_unknown_demand:false,
+                                    pair_instances:BTreeMap::new(),pair_traits:None,pair_witnesses:Default::default(),pair_demands:BTreeSet::new(),pair_unknown_demand:false,
                                 })
                             }
                             _ => self.project.functions.push(FunctionEntry {
@@ -3321,7 +3444,7 @@ impl Loader<'_> {
         // A single name may have one procedural struct or function attribute role and
         // one declaration-list role. Resolve the actual std syntax identities
         // after imports; spelling alone cannot establish overload eligibility.
-        if let Some(binding) = self.project.modules[module].names.get(name)
+        if let Some(binding) = self.project.modules[module].macro_names.get(name)
             && let Symbol::Definition(Target::Macro(primary)) = binding.symbol
             && binding.visibility == visibility
             && matches!(kind, MacroKind::Procedural(_))
@@ -3795,9 +3918,12 @@ impl Loader<'_> {
                 self.diagnostics.push(diagnostic);
                 continue;
             };
+            let input_arity=trait_entry.declaration.input_generics().len();
             let key = coherence::ImplementationKey {
                 trait_id,
-                arguments: arguments.clone(),
+                // Coherence is over caller inputs. Implementor-defined
+                // output substitutions cannot make overlapping headers unique.
+                arguments: arguments[..input_arity].to_vec(),
                 receiver: target_key.clone(),
             };
             let origin = coherence::Origin { module, span };
@@ -3827,7 +3953,8 @@ impl Loader<'_> {
                 .declaration
                 .associated
                 .as_ref()
-                .map(|_| args.to_vec());
+                .map(|_| args[input_arity..].to_vec());
+            let associated_inputs=if associated_output.is_some(){args[..input_arity].to_vec()}else{Vec::new()};
             let trait_identity =
                 trait_application(self.project.qualified_trait(trait_id), &arguments);
             let provider = exported.then(|| self.project.qualified_module(module));
@@ -3838,8 +3965,9 @@ impl Loader<'_> {
                     key: scoped::Key {
                         trait_id,
                         receiver: target_key.clone(),
-                        arguments: arguments.clone(),
+                        arguments: arguments[..input_arity].to_vec(),
                     },
+                    full_arguments:arguments.clone(),
                     module,
                     span,
                     exported,
@@ -3978,6 +4106,7 @@ impl Loader<'_> {
                     .push(ResolvedImpl {
                         receiver_key: target_key,
                         associated_output,
+                        associated_inputs,
                         instance: BoundInstance {
                             receiver: implementation.target,
                             receiver_module: module,
@@ -3993,6 +4122,7 @@ impl Loader<'_> {
             claims.report(&self.project, self.sources, &mut self.diagnostics);
         }
         self.resolve_impl_uses();
+        associated::verify_output_trait_checks(&self.project,&mut self.diagnostics);
         self.resolve_bound_methods(pending_methods, &instances);
         self.resolve_bound_functions(&instances);
         self.publish_bound_inherent_methods();
@@ -4145,22 +4275,46 @@ impl Loader<'_> {
                 self.diagnostics.push(diagnostic);
                 continue;
             }
+            let mut constraints=match associated::bound_output_constraints(&self.project,template.module,trait_id,bound,parameter) {
+                Ok(constraints)=>constraints,
+                Err(message)=>{
+                    self.diagnostics.push(Diagnostic::error("HUE-R009",message,bound.span));
+                    continue;
+                }
+            };
             let arity = declaration.declaration.generics.len();
-            // Associated lowering models its one output as an internal trait
-            // argument. A source bound without that argument infers it from
-            // the unique unscoped implementation selected for each receiver.
-            let inferred_output =
-                declaration.declaration.associated.is_some() && arity == declaration.declaration.associated_names().count() && args.is_empty();
+            let input_arity=declaration.declaration.input_generics().len();
+            let associated=declaration.declaration.associated.is_some();
+            if associated && input_arity>0 && args.len()!=input_arity {
+                self.diagnostics.push(Diagnostic::error("HUE-R009",
+                    format!("trait '{}' needs {input_arity} caller input arguments; constrain associated outputs in brackets",declaration.declaration.name),bound.span));
+                continue;
+            }
+            let inferred_output=associated && args.len()==input_arity;
             if inferred_output && !remaining.is_empty() {
                 self.diagnostics.push(Diagnostic::error(
                     "HUE-R009", "an inferred associated output with additional Copy parameters is not yet supported", bound.span,
                 ));
                 continue;
             }
-            let matching: Vec<&ResolvedImpl> = if inferred_output {
+            // Legacy output-only angle arguments remain equality constraints,
+            // not a second witness selection namespace.
+            if associated && !inferred_output {
+                let Some(legacy)=self.project.trait_argument_keys(template.module,args,arity,Some(parameter)) else{
+                    self.diagnostics.push(Diagnostic::error("HUE-R009","legacy associated output arguments must be concrete supported types",bound.span));
+                    continue;
+                };
+                constraints.extend(legacy.into_iter().skip(input_arity).enumerate());
+            }
+            let matching: Vec<&ResolvedImpl> = if associated {
+                let Some(input_keys)=self.project.trait_argument_keys(template.module,&args[..input_arity],input_arity,Some(parameter)) else {
+                    self.diagnostics.push(Diagnostic::error("HUE-R009","associated trait caller inputs must be concrete supported types",bound.span));
+                    continue;
+                };
                 implementations
                     .iter()
-                    .filter(|((id, _), _)| *id == trait_id)
+                    .filter(|((id, arguments), _)| *id == trait_id
+                        && arguments.get(..input_arity)==Some(input_keys.as_slice()))
                     .flat_map(|(_, entries)| entries.iter())
                     .collect()
             } else {
@@ -4184,6 +4338,17 @@ impl Loader<'_> {
                     .flatten()
                     .collect()
             };
+            // Validate outputs only after a witness is chosen at the call.
+            // Remember invalid candidates without creating a specialized body.
+            // This prevents output constraints from hiding a competing provider.
+            let (matching,rejected):(Vec<_>,Vec<_>)=matching.into_iter().partition(|implementation|{
+                let full=&self.project.scoped.implementations[implementation.instance.implementation].full_arguments;
+                constraints.iter().all(|(index,key)|full.get(input_arity+*index)==Some(key))
+            });
+            for implementation in rejected {
+                self.project.bound_functions[index].rejected_associated_witnesses.entry(implementation.receiver_key.clone()).or_default()
+                    .push(implementation.instance.implementation);
+            }
             let start = self.project.functions.len();
             for implementation in &matching {
                 let mut function = template.function.clone();
@@ -4196,6 +4361,7 @@ impl Loader<'_> {
                         parameter,
                         implementation.instance.receiver_module,
                         &implementation.receiver_key,
+                        &implementation.associated_inputs,
                         output,
                     );
                 }
@@ -4235,22 +4401,52 @@ impl Loader<'_> {
     fn resolve_bound_pair(&mut self,index:usize,template:&BoundFunction,
         implementations:&BTreeMap<(usize,Vec<String>),Vec<ResolvedImpl>>) {
         let f=&template.function;
-        let first=f.trait_bound.as_ref().and_then(traits::trait_reference).and_then(|(path,args)| {
-            if !args.is_empty(){return None;}
-            let (Target::Trait(id),_)=self.project.lookup(template.module,path).ok()? else{return None;};
-            let decl=&self.project.traits[id].declaration;
-            (decl.generics.len()==decl.associated_names().count() && !traits::has_concrete_model_contracts(decl)
-                && decl.methods.iter().all(|m|m.function.generics.is_empty())).then_some(id)
-        });
-        let second=f.second_trait_bound.as_ref().and_then(|bound|self.project.method_bound_trait(template.module,bound));
-        let (Some(slot),Some(first),Some(second))=(template.pair_input.filter(|&slot|traits::pair_bound_inputs(f)==Some(slot)),first,second) else {
-            self.diagnostics.push(Diagnostic::error("HUE-R009","two-bound function needs independent direct by-value inputs, parameter-free interfaces, and only checked direct interface methods or second-input forwarding",f.header));return;
+        let Some(slot)=template.pair_input.filter(|&slot|traits::pair_bound_inputs(f)==Some(slot))else{
+            self.diagnostics.push(Diagnostic::error("HUE-R009","two-bound function needs independent direct by-value inputs and only checked direct interface methods or second-input forwarding",f.header));return;
         };
-        self.project.bound_functions[index].pair_traits=Some((first,second));
+        // Resolve each caller input application independently. Output equality
+        // is remembered as a validation requirement, never as a selector.
+        let parse=|bound:&syntax::Type,parameter:&str|->Result<(usize,Vec<String>,Vec<(usize,String)>),String>{
+            let (path,args)=traits::trait_reference(bound).ok_or("expected a trait path in a two-bound function")?;
+            let (Target::Trait(id),_)=self.project.lookup(template.module,path)? else{return Err("expected a visible trait in a two-bound function".into());};
+            let decl=&self.project.traits[id].declaration;
+            if traits::has_concrete_model_contracts(decl)||decl.methods.iter().any(|method|!method.function.generics.is_empty()){
+                return Err("two-bound function needs interfaces without abstract proof models or method-generic parameters".into());
+            }
+            let input_arity=decl.input_generics().len();
+            let mut constraints=associated::bound_output_constraints(&self.project,template.module,id,bound,parameter)?;
+            if args.len()!=input_arity{
+                if decl.associated.is_some()&&input_arity==0&&args.len()==decl.generics.len(){
+                    let legacy=self.project.trait_argument_keys(template.module,args,decl.generics.len(),Some(parameter)).ok_or("legacy associated output constraints need concrete types")?;
+                    constraints.extend(legacy.into_iter().enumerate());
+                }else{
+                    return Err(format!("trait '{}' needs {input_arity} caller input arguments in a two-bound function",decl.name));
+                }
+            }
+            let inputs=self.project.trait_argument_keys(template.module,&args[..input_arity],input_arity,Some(parameter)).ok_or("two-bound caller inputs need concrete supported types")?;
+            Ok((id,inputs,constraints))
+        };
+        let first=parse(f.trait_bound.as_ref().expect("pair"),&f.generics[0]);
+        let second=parse(f.second_trait_bound.as_ref().expect("pair"),&f.generics[1]);
+        let ((first,first_inputs,first_constraints),(second,second_inputs,second_constraints))=match (first,second){
+            (Ok(a),Ok(b))=>(a,b),
+            (Err(message),_)|(_,Err(message))=>{self.diagnostics.push(Diagnostic::error("HUE-R009",message,template.span));return;},
+        };
+        self.project.bound_functions[index].pair_traits=Some(((first,first_inputs.clone()),(second,second_inputs.clone())));
         let mut left=BTreeMap::<&str,Vec<&ResolvedImpl>>::new();
-        for a in implementations.iter().filter(|((id,_),_)|*id==first).flat_map(|(_,entries)|entries){left.entry(&a.receiver_key).or_default().push(a);}
         let mut right=BTreeMap::<&str,Vec<&ResolvedImpl>>::new();
-        for b in implementations.get(&(second,Vec::new())).into_iter().flatten(){right.entry(&b.receiver_key).or_default().push(b);}
+        for (side,id,input_keys,constraints,valid) in [
+            (0,first,&first_inputs,&first_constraints,&mut left),
+            (1,second,&second_inputs,&second_constraints,&mut right),
+        ]{
+            for implementation in implementations.iter().filter(|((trait_id,args),_)|*trait_id==id&&args.get(..input_keys.len())==Some(input_keys.as_slice())).flat_map(|(_,entries)|entries){
+                let witness=implementation.instance.implementation;
+                let full=&self.project.scoped.implementations[witness].full_arguments;
+                let matches=constraints.iter().all(|(output,key)|full.get(input_keys.len()+*output)==Some(key));
+                self.project.bound_functions[index].pair_witnesses[side].entry(implementation.receiver_key.clone()).or_default().push((witness,matches));
+                if matches{valid.entry(&implementation.receiver_key).or_default().push(implementation);}
+            }
+        }
         // Exact discovered receiver pairs do not enumerate unrelated products.
         // For unknown demand, enumerate at most 257 candidate pairs and refuse
         // before publishing a partial set of specializations.
@@ -4267,7 +4463,10 @@ impl Loader<'_> {
         for (a,b) in pairs {
             let mut function=f.clone();
             if let Some(output)=&a.associated_output {
-                associated::lower_bound_projection(&mut self.project,template.module,&mut function,first,&f.generics[0],a.instance.receiver_module,&a.receiver_key,output);
+                associated::lower_bound_projection(&mut self.project,template.module,&mut function,first,&f.generics[0],a.instance.receiver_module,&a.receiver_key,&a.associated_inputs,output);
+            }
+            if let Some(output)=&b.associated_output {
+                associated::lower_bound_projection(&mut self.project,template.module,&mut function,second,&f.generics[1],b.instance.receiver_module,&b.receiver_key,&b.associated_inputs,output);
             }
             let mut primary=a.instance.clone();primary.method_input=Some(0);
             let mut secondary=b.instance.clone();secondary.method_input=Some(slot);primary.secondary=Some(Box::new(secondary));
@@ -4297,7 +4496,20 @@ impl Loader<'_> {
             ));
             return false;
         }
-        let names = &mut self.project.modules[module].names;
+        let scope = &mut self.project.modules[module];
+        let binding = Binding { symbol, visibility, span };
+        if matches!(symbol, Symbol::Import(_)) {
+            scope.import_names.entry(name.to_owned()).or_default().push(binding);
+            // Discovery also consults import_names. Do not put an
+            // unclassified alias in the ordinary binding table.
+            return true;
+        }
+        let names = if matches!(symbol, Symbol::Definition(Target::Macro(_))) {
+            &mut scope.macro_names
+        } else { &mut scope.names };
+        if names.get(name).is_some_and(|binding| matches!(binding.symbol, Symbol::Import(_))) {
+            names.remove(name);
+        }
         match names.entry(name.to_owned()) {
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(Binding {
@@ -4336,60 +4548,76 @@ impl Loader<'_> {
             self.discover_paths();
         }
         let count = self.project.imports.len();
-        let mut state = vec![ImportState::Unvisited; count];
+        let mut state = vec![[ImportState::Unvisited, ImportState::Unvisited]; count];
         for &id in &self.dormant_std_reexports {
-            state[id]=ImportState::Finished(Err("deferred std re-export was not requested".into()));
+            let deferred = ImportState::Finished(Err("deferred std re-export was not requested".into()));
+            state[id] = [deferred.clone(), deferred];
         }
         let mut results = Vec::with_capacity(count);
         for index in 0..count {
-            if self.dormant_std_reexports.contains(&index) {
-                // No alias target, proof, dependency or diagnostic from an
-                // unused std facade import. An active miss fails closed.
-                results.push(Err("deferred std re-export was not requested".into()));
-                continue;
-            }
             let import = &self.project.imports[index];
-            let result = resolve_import(&self.project, &mut state, index, 0);
-            if !finalize {
-                results.push(result.map(|resolved| (resolved.target, resolved.ceiling)));
-                continue;
-            }
-            match &result {
-                Ok(resolved) => {
-                    if self.project.scoped.has_exports
-                        && let Target::Module(provider) = resolved.target
-                    {
-                        self.project
-                            .scoped
-                            .imports
-                            .insert((import.module, provider));
-                    }
-                    let target_module = self.project.target_module(resolved.target);
-                    let mut dependencies = resolved.via.clone();
-                    dependencies.extend(target_module);
-                    dependencies.sort_unstable();
-                    dependencies.dedup();
-                    for to in dependencies.into_iter().filter(|&to| to != import.module) {
-                        self.project.dependencies.push(Dependency {
-                            from: import.module,
-                            to,
-                            kind: DependencyKind::Import,
-                            span: import.span,
-                        });
+            let resolved = [NameNamespace::Value, NameNamespace::Macro]
+                .map(|lane| resolve_import(&self.project, &mut state, index, lane, 0));
+            if finalize && !self.dormant_std_reexports.contains(&index) {
+                let mut dependencies = Vec::new();
+                for lane in &resolved {
+                    if let Ok(resolved) = lane {
+                        if self.project.scoped.has_exports && let Target::Module(provider) = resolved.target {
+                            self.project.scoped.imports.insert((import.module, provider));
+                        }
+                        dependencies.extend(resolved.via.iter().copied());
+                        dependencies.extend(self.project.target_module(resolved.target));
                     }
                 }
-                Err(message) => self.diagnostics.push(Diagnostic::error(
-                    "HUE-R004",
-                    format!("cannot import '{}': {message}", import.path.join("::")),
-                    import.span,
-                )),
+                dependencies.sort_unstable();
+                dependencies.dedup();
+                for to in dependencies.into_iter().filter(|&to| to != import.module) {
+                    self.project.dependencies.push(Dependency { from: import.module, to, kind: DependencyKind::Import, span: import.span });
+                }
+                let failure = match (&resolved[0], &resolved[1]) {
+                    (Err(value), Err(mac)) => Some(if value.starts_with("no item") && !mac.starts_with("no macro") { mac } else { value }),
+                    (Err(error), Ok(_)) | (Ok(_), Err(error)) if error.starts_with("cannot re-export") || error.starts_with("ambiguous ") => Some(error),
+                    _ => None,
+                };
+                if let Some(message) = failure {
+                    self.diagnostics.push(Diagnostic::error("HUE-R004",
+                        format!("cannot import '{}': {message}", import.path.join("::")), import.span));
+                }
             }
-            results.push(result.map(|resolved| (resolved.target, resolved.ceiling)));
+            results.push(resolved.map(|lane| lane.map(|target| (target.target, target.ceiling))));
         }
         self.project.imported = results;
-        if finalize {
-            self.check_import_cycles();
+
+        // Materialize resolved aliases separately for package export, glob
+        // enumeration, related locations and existing discovery infrastructure.
+        // The resolver itself always uses the complete provisional alias list.
+        for module in &mut self.project.modules {
+            for names in [&mut module.names, &mut module.macro_names] {
+                names.retain(|_, binding| !matches!(binding.symbol, Symbol::Import(_)));
+            }
+            for (name, aliases) in &module.import_names {
+                for lane in [NameNamespace::Value, NameNamespace::Macro] {
+                    let names = if lane == NameNamespace::Macro { &mut module.macro_names } else { &mut module.names };
+                    for binding in aliases {
+                        let Symbol::Import(index) = binding.symbol else { unreachable!() };
+                        if !self.project.imported[index][lane.index()].is_ok() { continue; }
+                        if let Some(previous) = names.get(name) {
+                            if finalize {
+                                let mut diagnostic = Diagnostic::error("HUE-R003",
+                                    format!("'{}' is already defined in this module's {} namespace", name,
+                                       if lane == NameNamespace::Macro { "macro" } else { "ordinary" }), binding.span);
+                                diagnostic.related.push(Related { span: previous.span, message: format!("'{name}' first defined here") });
+                                diagnostic.help.push("Rename an import with `as` or use the fully qualified path without importing it.".into());
+                                self.diagnostics.push(diagnostic);
+                            }
+                        } else {
+                            names.insert(name.clone(), *binding);
+                        }
+                    }
+                }
+            }
         }
+        if finalize { self.check_import_cycles(); }
     }
 
     fn check_import_cycles(&mut self) {
@@ -4472,28 +4700,31 @@ enum ImportState {
 
 fn resolve_import(
     project: &Project,
-    state: &mut [ImportState],
+    state: &mut [[ImportState; 2]],
     index: usize,
+    lane: NameNamespace,
     depth: usize,
 ) -> Result<ResolvedImport, String> {
     if depth >= 128 {
         return Err("import alias chain exceeds the resolver limit".into());
     }
     let import = &project.imports[index];
-    match &state[index] {
+    match &state[index][lane.index()] {
         ImportState::Unvisited => {}
         ImportState::Resolving => {
             return Err(format!("cyclic alias for '{}'", import.path.join("::")));
         }
         ImportState::Finished(result) => return result.clone(),
     }
-    state[index] = ImportState::Resolving;
+    state[index][lane.index()] = ImportState::Resolving;
     let mut via = Vec::new();
     let result = project
-        .resolve_path(import.module, &import.path, Some(index), |dependency| {
-            via.push(project.imports[dependency].module);
-            resolve_import(project, state, dependency, depth + 1)
-                .map(|resolved| (resolved.target, resolved.ceiling))
+        .resolve_path(import.module, &import.path, Some(index), lane, |dependency, namespace| {
+            resolve_import(project, state, dependency, namespace, depth + 1)
+                .map(|resolved| {
+                    via.push(project.imports[dependency].module);
+                    (resolved.target, resolved.ceiling)
+                })
         })
         .and_then(|(target, visibility)| {
             if import.visibility > visibility {
@@ -4509,7 +4740,7 @@ fn resolve_import(
                 })
             }
         });
-    state[index] = ImportState::Finished(result.clone());
+    state[index][lane.index()] = ImportState::Finished(result.clone());
     result
 }
 

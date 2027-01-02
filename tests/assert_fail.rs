@@ -184,7 +184,7 @@ fn bracketed_builtins_and_staged_names_share_the_compiler_path() {
         macro identity { ($x:expr) => { $x } }
         #[ensures(result == 6)]
         fn main() -> i32 {
-            let value = #twice[3];
+            let value = #twice(3);
             #[assert_eq(value, #identity[6])];
             #[assert_ne(value, 0)];
             value

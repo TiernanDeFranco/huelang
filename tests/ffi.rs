@@ -122,7 +122,7 @@ fn invalid_ffi_operations_fail_with_specific_obligations() {
         ("ffi { #[trust(read_noalloc(data, n))] fn wrong(data: ^mut i32, n: usize); }".into(), "HUE-F003", None),
         ("#[abi(C)] struct Invalid { reference: &i32 }".into(), "HUE-F002", None),
         ("ffi { #[trust(scalar_noalloc)] fn pointer() -> ^i32; } fn wrong() -> i32 { let p = pointer(); *p }".into(), "HUE-M021", Some("UNPROVEN")),
-        ("ffi { #[trust(scalar_noalloc)] fn value() -> i32; } fn wrong() -> i32 { #value[] }".into(), "HUE-C001", None),
+        ("ffi { #[trust(scalar_noalloc)] fn value() -> i32; } fn wrong() -> i32 { #value() }".into(), "HUE-C001", None),
         ("use std::ffi::CStr; fn invalid() { CStr::literal(\"a\\0b\"); }".into(), "HUE-F007", None),
         ("use std::ffi::CStr; ffi { #[trust(cstr_noalloc(data))] fn read(data: ^CStr); } @fn bad() { let text = @CStr::literal(\"Hue\"); let view = &text; ~text; read(view); }".into(), "HUE-M003", Some("VIOLATION")),
     ] {

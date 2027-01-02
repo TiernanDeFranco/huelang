@@ -38,6 +38,7 @@ struct Pass<'a> {
     previous: StageCache,
     current: StageCache,
     errors: &'a mut Vec<Diagnostic>,
+    gpu_artifacts: HashMap<(usize,u32),Result<Arc<[u8]>,String>>,
 }
 
 pub(crate) fn fold_staged(
@@ -58,6 +59,7 @@ pub(crate) fn fold_staged(
         previous: std::mem::take(cache),
         current: StageCache::default(),
         errors,
+        gpu_artifacts:HashMap::new(),
     };
     let folded = functions
         .iter()
@@ -107,6 +109,25 @@ impl Pass<'_> {
     fn fold(&mut self, expr: &mut Expr) {
         match &mut expr.kind {
             E::Comptime(_) | E::ComptimeBlock(_) => self.fold_site(expr),
+            E::GpuKernelArtifact(request)=>{
+                let key=(request.function,request.width);
+                let bytes=if let Some(bytes)=self.gpu_artifacts.get(&key){bytes.clone()}
+                    else if self.gpu_artifacts.len()>=32 {Err("GPU artifact budget exceeds 32 kernels".into())}
+                    else {
+                        let result=self.functions.get(request.function).filter(|f|f.id==request.function)
+                            .ok_or_else(||"GPU kernel identity missing".to_string())
+                            .and_then(|f|crate::shader::hue_map_ir::artifact(f,self.signatures,request.width,&self.project.shader_backend))
+                            .and_then(|bytes|{
+                                let total=self.gpu_artifacts.values().filter_map(|x|x.as_ref().ok()).map(|x|x.len()).sum::<usize>();
+                                if bytes.len()>(64*1024*1024usize).saturating_sub(total){
+                                    return Err("GPU artifact byte budget exceeded".into());
+                                }
+                                Ok(Arc::<[u8]>::from(bytes))
+                            });
+                        self.gpu_artifacts.insert(key,result.clone());result
+                    };
+                match bytes{Ok(bytes)=>expr.kind=E::AssetBytes(bytes),Err(err)=>self.errors.push(Diagnostic::error("HUE-R014",err,expr.span))}
+            },
             E::Some(value)
             | E::Shared(_, value)
             | E::RawIsNull(value)
@@ -115,6 +136,7 @@ impl Pass<'_> {
             | E::Deref(value)
             | E::Neg(value)
             | E::IntCast(value)
+        | E::EnumRetype(value)
             | E::Not(value)
             | E::Len(value)
             | E::DataCapacity(value)
@@ -408,7 +430,7 @@ impl<'a> Checker<'a> {
                     | E::BorrowTraitInline(_)
                     | E::TraitOwnerData(_)
                     | E::CallTrait { .. }
-                    | E::Text(_) | E::AssetBytes(_)
+                    | E::Text(_) | E::AssetBytes(_) | E::GpuKernelArtifact(_)
                     | E::Push(..)
                     | E::TryPush(..)
                     | E::PushWithinCapacity(..)
@@ -907,8 +929,8 @@ mod tests {
                     while amount < 12 { amount += 4; }
                     amount
                 };
-                let from_call = #maybe[16, true] ?? 0;
-                let absent = #maybe[16, false];
+                let from_call = #maybe(16, true) ?? 0;
+                let absent = #maybe(16, false);
                 #[assert(computed == 12 && from_call == 32 && absent == None)]
             }
             "#,
@@ -929,7 +951,7 @@ mod tests {
                 fn value(self) -> i32 { self }
             }
             fn check() {
-                let tag = #Tag::i32::value[7];
+                let tag = #Tag::i32::value(7);
                 #[assert(tag == 7)]
             }
         "#,
@@ -945,8 +967,8 @@ mod tests {
             r#"
             #[requires(n > 0)]
             fn positive(n: i32) -> i32 { n }
-            fn use_runtime(n: i32) { #positive[n]; }
-            fn bad_require() { #positive[0]; }
+            fn use_runtime(n: i32) { #positive(n); }
+            fn bad_require() { #positive(0); }
             "#,
         );
         let result = fixture.check(&mut Session::default());
@@ -969,7 +991,7 @@ mod tests {
         fixture.source(
             r#"
             fn recurse() -> i32 { recurse() }
-            fn no_finish() { #recurse[]; }
+            fn no_finish() { #recurse(); }
             fn heap() { #{ let x = @8; } }
             "#,
         );
@@ -1035,7 +1057,7 @@ mod tests {
         let fixture = Fixture::new();
         let source = r#"
             fn use_helper() {
-                let count = #outer[];
+                let count = #outer();
                 #[assert(count == 3)]
             }
             fn outer() -> i32 { leaf() }

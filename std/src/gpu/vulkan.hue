@@ -1,0 +1,17 @@
+//! Internal target-specific adapter over the existing real offscreen provider.
+#[target(Windows, Linux)]
+use C "../render/native/hue_vulkan.c";
+#[target(Windows)]
+use C "../window/native.c";
+#[target(Windows, Linux)]
+use C "native/map_vulkan.c";
+use std::gpu::{Kernel,close};
+#[target(Windows, Linux)]
+pub trusted ffi @fn prepare(words: &[u32], width: u32, capacity: u32, status: &mut i32) -> Kernel
+    symbol: "hue_gpu_prepare_vulkan"
+    effects: [Alloc, Dealloc, Read(words), Write(status), Acquire(close)];
+
+#[target(Windows, Linux)]
+pub trusted ffi @fn prepare_bytes(bytes: &[u8], width: u32, capacity: u32, status: &mut i32) -> Kernel
+    symbol: "hue_gpu_prepare_vulkan_bytes"
+    effects: [Alloc, Dealloc, Read(bytes), Write(status), Acquire(close)];

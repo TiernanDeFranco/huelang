@@ -1,0 +1,71 @@
+//! MurmurHash3 x86_32, explicitly little-endian on every host.
+//! Algorithm by Austin Appleby (public domain).
+//! Reference: https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp
+//! Noncryptographic 32-bit digest. A seed is not a cryptographic key.
+use std::hash::native;
+
+fn key_mix(word:u32)->u32 {
+    let k=word.wrapping_mul(3432918353);
+    let k=k.wrapping_mul(32768).bit_or(k.shr(17));
+    k.wrapping_mul(461845907)
+}
+fn block_mix(state:u32,word:u32)->u32 {
+    let h=state.bit_xor(key_mix(word));
+    let h=h.wrapping_mul(8192).bit_or(h.shr(19));
+    h.wrapping_mul(5).wrapping_add(3864292196)
+}
+fn avalanche(value:u32)->u32 {
+    let h=value.bit_xor(value.shr(16)).wrapping_mul(2246822507);
+    let h=h.bit_xor(h.shr(13)).wrapping_mul(3266489909);
+    h.bit_xor(h.shr(16))
+}
+
+/// Allocation-free incremental state. Byte count modulo 2^32, as in the
+/// algorithm's 32-bit finalization. Value updates and finish are explicit.
+#[invariant(used<=3)]
+pub struct Murmur3_32 { state:u32,tail:u32,used:u32,length:u32 }
+
+impl Murmur3_32 {
+    pub fn new(seed:u32)->Self { Murmur3_32{state:seed,tail:0,used:0,length:0} }
+    /// Pure Hue byte update; usable even without any native C provider.
+    pub fn update_byte(self,byte:u8)->Self ens:[result.used<=3] {
+        let used=self.used.bit_and(3);
+        let b=u32(byte);
+        let part=if used==0{b}else if used==1{b.shl(8)}else if used==2{b.shl(16)}else{b.shl(24)};
+        let tail=self.tail.bit_or(part);
+        let length=self.length.wrapping_add(1);
+        if used==3 {return Murmur3_32{state:block_mix(self.state,tail),tail:0,used:0,length:length};}
+        Murmur3_32{state:self.state,tail:tail,used:used+1,length:length}
+    }
+
+    /// Arbitrary-length portable native C update; no allocation or
+    /// retained pointer. A target without C linkage can use update_byte.
+    pub fn update(self,bytes:&[u8])->Self ens:[result.used<=3] {
+        let next=native::murmur_extend(self.state,self.tail,self.used.bit_and(3),self.length,bytes);
+        Murmur3_32{state:next.state,tail:next.tail,used:next.used.bit_and(3),length:next.length}
+    }
+
+    pub fn finish(self)->u32 {
+        let h=if self.used==0 {self.state} else {self.state.bit_xor(key_mix(self.tail))};
+        avalanche(h.bit_xor(self.length))
+    }
+}
+
+/// Standard little-endian seed-zero MurmurHash3 x86_32.
+pub fn murmur3_32(bytes:&[u8])->u32 { murmur3_32_seeded(bytes,0) }
+pub fn murmur3_32_seeded(bytes:&[u8],seed:u32)->u32 {
+    Murmur3_32::new(seed).update(bytes).finish()
+}
+
+/// Pure Hue hash of exactly the four little-endian bytes of a word,
+/// seed zero. No provider, native pointer, memory padding or allocation.
+pub fn murmur3_32_word(word:u32)->u32 { avalanche(block_mix(0,word).bit_xor(4)) }
+
+/// Independent four-byte word records. Mismatch returns false without
+/// writes. Caller-owned input/output, no allocation or I/O.
+pub fn murmur3_32_words(data:&[u32],output:&mut[u32])->bool
+    req:[Disjoint(data,data.len(),output,output.len())]
+{
+    if data.len()!=output.len(){return false;}
+    native::murmur_words(data,output)!=0
+}

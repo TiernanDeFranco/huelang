@@ -11,7 +11,7 @@ macro card {
     let title: &str = "SCORE";
     len_bytes(title);
     let tag: char = 'S';
-    let calibration = #score::step[2];
+    let calibration = #score::step(2);
     #[assert(calibration == 3)];
 
     let values = [7, 10, 12];

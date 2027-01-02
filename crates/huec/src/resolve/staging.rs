@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::Instant,
@@ -338,7 +338,7 @@ impl Expander<'_> {
                 attribute.span,
             );
         } else {
-            match self.project.lookup(module, &attribute.path) {
+            match self.project.lookup_macro(module, &attribute.path) {
                 Ok((Target::Macro(id), _))
                     if matches!(self.project.macros[id].kind, MacroKind::Procedural(_)) =>
                 {
@@ -513,10 +513,10 @@ impl Expander<'_> {
 
     fn expression_inner(&mut self, expr: &mut Expr) {
         match &mut expr.kind {
-            E::StageInvoke { path, args } => {
+            E::StageInvoke { path, args, form, name_span, arguments_span, argument_imports } => {
                 let path = std::mem::take(path);
                 let args = std::mem::take(args);
-                *expr = self.invoke(path, args, expr.span);
+                *expr = self.invoke(path, args, *form, *name_span, *arguments_span, std::mem::take(argument_imports), expr.span);
             }
             E::Comptime(value)
             | E::Await(value)
@@ -664,7 +664,7 @@ impl Expander<'_> {
             | E::Float { .. }
             | E::Char(_)
             | E::Text(_)
-            | E::AssetBytes { .. }
+            | E::AssetBytes { .. } | E::GpuKernelArtifact { .. }
             | E::Bool(_)
             | E::None
             | E::Path(_)
@@ -726,11 +726,51 @@ impl Expander<'_> {
         argument.kind = E::Path(vec![name]);
     }
 
-    fn invoke(&mut self, path: Vec<String>, args: Vec<TokenTree>, span: Span) -> Expr {
+    fn wrong_invocation_form(&mut self, path: &[String], arguments_span: Span, span: Span,
+        macro_expected: bool, resolved_function: bool) -> Expr {
+        let source = &self.sources.files[span.file].text;
+        // Use authored spelling (local import aliases may have synthetic
+        // resolved names). Delimiters are ASCII and carry their exact spans.
+        let prefix = &source[span.start..arguments_span.start];
+        let payload = &source[arguments_span.start+1..arguments_span.end-1];
+        let (message, help) = if macro_expected {
+            let prefix = prefix.trim_end();
+            let prefix = prefix.strip_suffix('@').unwrap_or(prefix).trim_end();
+            ("Macro invocations use square brackets, not parentheses",
+             format!("Write {prefix}[{payload}] instead."))
+        } else {
+            let message = if resolved_function {
+                "Ordinary compile-time function calls use parentheses, not square brackets"
+            } else {
+                "Square-bracket invocations require a macro; compile-time functions use parentheses"
+            };
+            let help = if payload.trim_start().starts_with(':') {
+                format!("Write #{}(...) with ordinary value arguments; the bracketed block payload is macro syntax.", path.join("::"))
+            } else {
+                format!("Write {prefix}({payload}) instead for a compile-time function call.")
+            };
+            (message, help)
+        };
+        let mut diagnostic = Diagnostic::error("HUE-P001", message, span);
+        diagnostic.help.push(help);
+        self.diagnostics.push(diagnostic);
+        Expr {kind:E::Error,span}
+    }
+
+    fn invoke(&mut self, path: Vec<String>, args: Vec<TokenTree>, form: syntax::StageInvocationForm,
+        name_span: Span, arguments_span: Span, argument_imports: Vec<BTreeMap<String, (String, Span)>>, span: Span) -> Expr {
         let error = Expr {
             kind: E::Error,
             span,
         };
+        let builtin = matches!(path.as_slice(), [root, module, query]
+            if root == "std" && module == "syntax" &&
+                matches!(query.as_str(), "field_count" | "field_is_i32" | "format_output" | "asset_len" | "asset_byte"))
+            || matches!(path.as_slice(), [root,module,query] if root=="std" && module=="gpu" && query=="kernel_bytes")
+            || matches!(path.as_slice(), [name] if name=="include");
+        if builtin && form != syntax::StageInvocationForm::Macro {
+            return self.wrong_invocation_form(&path, arguments_span, span, true, false);
+        }
         if matches!(path.as_slice(), [root, module, query]
             if root == "std" && module == "syntax" && matches!(query.as_str(), "field_count" | "field_is_i32"))
         {
@@ -741,6 +781,9 @@ impl Expander<'_> {
         {
             return self.format_output(args, span);
         }
+        if matches!(path.as_slice(), [root,module,query] if root=="std" && module=="gpu" && query=="kernel_bytes") {
+            return self.gpu_kernel_query(args,span);
+        }
         if matches!(path.as_slice(), [name] if name == "include") {
             return self.asset_query("include", args, span);
         }
@@ -749,18 +792,39 @@ impl Expander<'_> {
         {
             return self.asset_query(&path[2], args, span);
         }
-        if matches!(path.as_slice(), [name] if self.scopes.iter().rev().any(|scope| scope.contains(name)))
-        {
-            self.error(
-                "HUE-X012",
-                format!("local '{}' shadows this staged call", path.join("::")),
-                span,
-            );
-            return error;
-        }
-        let macro_id = match self.project.lookup(self.module, &path) {
-            Ok((Target::Macro(id), _)) => id,
-            _ => return self.ordinary_call(path, args, span),
+        // Locals shadow ordinary staged calls, but are never macro bindings.
+        let authored_name = &self.sources.files[name_span.file].text[name_span.start..name_span.end];
+        let shadowed = path.len() == 1 && self.scopes.iter().rev().any(|scope| scope.contains(authored_name));
+        let macro_id = match form {
+            syntax::StageInvocationForm::Function(allocation) => {
+                if shadowed {
+                    self.error("HUE-X012", format!("local '{}' shadows this staged call", authored_name), span);
+                    return error;
+                }
+                if self.project.lookup(self.module, &path).is_err()
+                    && self.project.lookup_macro(self.module, &path).is_ok() {
+                    return self.wrong_invocation_form(&path, arguments_span, span, true, false);
+                }
+                return self.ordinary_call(path, args, allocation, argument_imports, span);
+            }
+            syntax::StageInvocationForm::Macro => {
+                match self.project.lookup_macro(self.module, &path) {
+                    Ok((Target::Macro(id), _)) => id,
+                    failed => {
+                        let resolved_function = !shadowed && matches!(self.project.lookup(self.module, &path),
+                            Ok((Target::Function(_) | Target::BoundFunction(_) | Target::ValueFunction(_)
+                                | Target::Standard(..) | Target::ProviderMethod(..), _)));
+                        if resolved_function {
+                            return self.wrong_invocation_form(&path, arguments_span, span, false, true);
+                        }
+                        if let Err(message) = failed {
+                            self.error("HUE-P001", format!("Cannot resolve macro invocation: {message}"), span);
+                            return error;
+                        }
+                        return self.wrong_invocation_form(&path, arguments_span, span, false, false);
+                    }
+                }
+            }
         };
         let entry = &self.project.macros[macro_id];
         let MacroKind::Pattern(declaration) = &entry.kind else {
@@ -1316,14 +1380,48 @@ impl Expander<'_> {
         Expr { kind, span }
     }
 
-    fn ordinary_call(&mut self, path: Vec<String>, args: Vec<TokenTree>, span: Span) -> Expr {
+    fn gpu_kernel_query(&mut self,tokens:Vec<TokenTree>,span:Span)->Expr {
+        let error=Expr{kind:E::Error,span};
+        // The primitive is not a general source directive or arbitrary macro.
+        let allowed=self.active.last().is_some_and(|(id,_)|{
+            let m=&self.project.macros[*id];
+            self.project.is_std_module(m.module)&&matches!(self.project.qualified_module(m.module).as_str(),"std::gpu"|"std::gpu::resident")
+                &&matches!(&m.kind,MacroKind::Pattern(d) if d.name=="prepare_fn")
+        });
+        if !allowed {
+            self.error("HUE-R014","GPU kernel query belongs to std::gpu::prepare_fn or std::gpu::resident::prepare_fn",span);return error;
+        }
+        let (Some(first),Some(last))=(tokens.first(),tokens.last()) else {
+            self.error("HUE-R014","GPU prepare_fn expects a named ordinary function and literal workgroup size",span);return error;
+        };
+        let (parsed,errors)=syntax::parse_call_arguments_range(span.file,&self.sources.files[span.file].text,first.span().start,last.span().end);
+        if !errors.is_empty(){self.diagnostics.extend(errors);return error;}
+        let args=parsed.unwrap_or_default();
+        let [Expr{kind:E::Path(path),..},Expr{kind:E::Int(width),..}]=args.as_slice() else {
+            self.error("HUE-R014","GPU prepare_fn expects a named ordinary function and literal workgroup size",span);return error;
+        };
+        let Ok(width)=u32::try_from(*width) else {
+            self.error("HUE-R014","GPU workgroup size must be 1..256",span);return error;
+        };
+        if !(1..=256).contains(&width) {
+            self.error("HUE-R014","GPU workgroup size must be 1..256",span);return error;
+        }
+        if matches!(path.as_slice(),[name] if self.scopes.iter().rev().any(|scope|scope.contains(name))) {
+            self.error("HUE-R014","A local value shadows this GPU kernel function",span);return error;
+        }
+        Expr{kind:E::GpuKernelArtifact{path:path.clone(),width},span}
+    }
+
+    fn ordinary_call(&mut self, path: Vec<String>, args: Vec<TokenTree>,
+        allocation: syntax::AllocationEffect, argument_imports: Vec<BTreeMap<String, (String, Span)>>, span: Span) -> Expr {
         let mut arguments = if let (Some(first), Some(last)) = (args.first(), args.last()) {
             let start = Instant::now();
-            let (parsed, errors) = syntax::parse_call_arguments_range(
+            let (parsed, errors) = syntax::parse_staged_call_arguments_range(
                 span.file,
                 &self.sources.files[span.file].text,
                 first.span().start,
                 last.span().end,
+                argument_imports,
             );
             self.parse_time += start.elapsed();
             if !errors.is_empty() {
@@ -1345,7 +1443,7 @@ impl Expander<'_> {
             span,
         });
         let call = Expr {
-            kind: E::Call(target, arguments, syntax::AllocationEffect::Free),
+            kind: E::Call(target, arguments, allocation),
             span,
         };
         Expr {

@@ -1,0 +1,82 @@
+use std::gpu;
+
+fn unsigned_step(value:u16,index:u32)->u16 {
+    if value<65535{return value+1;}
+    value
+}
+fn unsigned_wrap(value:u16,index:u32)->u16 {
+    let n=value.wrapping_mul(65535);
+    n.wrapping_add(7)
+}
+fn wrap_branch(value:u16,index:u32)->u16 {
+    if value.wrapping_add(1)==0{return 17;}
+    if value.wrapping_sub(1)==65535{return 19;}
+    if value.wrapping_mul(2)==0{return 23;}
+    value
+}
+fn signed_step(value:i16,index:u32)->i16 {
+    if value<32767{return value+1;}
+    value
+}
+fn signed_product(value:i16,index:u32)->i16 {
+    if value>=-100{if value<=100{return value * -1;}}
+    value
+}
+@fn unsigned_maps()->i32 {
+    let mut s:i32=0;
+    let k=#gpu::prepare_fn[unsigned_step,7,8,&mut s];
+    if k.is_null(){return 1;}
+    let input:[u16;8]=[0,1,32767,32768,65534,65535,5,4095];
+    let mut output:[u16;8]=[0,0,0,0,0,0,0,0];
+    for repeat in 0..3 {
+        s=gpu::map(k,&input,&mut output);
+        if s!=gpu::ok(){gpu::close(k);return 2;}
+        for i in 0..8{if output[i]!=unsigned_step(input[i],u32(i)){gpu::close(k);return 3;}}
+    }
+    let wrong:[i16;2]=[-1,32767];
+    let mut wrong_output:[i16;2]=[123,123];
+    s=gpu::map(k,&wrong,&mut wrong_output);
+    if s!=gpu::invalid_argument()||wrong_output[0]!=123||wrong_output[1]!=123{gpu::close(k);return 4;}
+    let too_many:[u16;9]=[0,0,0,0,0,0,0,0,0];
+    let mut sentinel:[u16;9]=[123,123,123,123,123,123,123,123,123];
+    s=gpu::map(k,&too_many,&mut sentinel);
+    if s!=gpu::limit(){gpu::close(k);return 5;}
+    for i in 0..9{if sentinel[i]!=123{gpu::close(k);return 6;}}
+    gpu::close(k);
+    let wrap=#gpu::prepare_fn[unsigned_wrap,7,8,&mut s];
+    if wrap.is_null(){return 7;}
+    s=gpu::map(wrap,&input,&mut output);
+    gpu::close(wrap);
+    if s!=gpu::ok(){return 8;}
+    for i in 0..8{if output[i]!=unsigned_wrap(input[i],u32(i)){return 9;}}
+    let branch=#gpu::prepare_fn[wrap_branch,7,8,&mut s];
+    if branch.is_null(){return 16;}
+    s=gpu::map(branch,&input,&mut output);
+    gpu::close(branch);
+    if s!=gpu::ok(){return 17;}
+    for i in 0..8{if output[i]!=wrap_branch(input[i],u32(i)){return 18;}}
+    0
+}
+@fn signed_maps()->i32 {
+    let mut s:i32=0;
+    let k=#gpu::prepare_fn[signed_step,7,8,&mut s];
+    if k.is_null(){return 10;}
+    let input:[i16;8]=[-32768,-32767,-100,-1,0,100,32766,32767];
+    let mut output:[i16;8]=[0,0,0,0,0,0,0,0];
+    s=gpu::map(k,&input,&mut output);
+    gpu::close(k);
+    if s!=gpu::ok(){return 11;}
+    for i in 0..8{if output[i]!=signed_step(input[i],u32(i)){return 12;}}
+    let mul=#gpu::prepare_fn[signed_product,7,8,&mut s];
+    if mul.is_null(){return 13;}
+    s=gpu::map(mul,&input,&mut output);
+    gpu::close(mul);
+    if s!=gpu::ok(){return 14;}
+    for i in 0..8{if output[i]!=signed_product(input[i],u32(i)){return 15;}}
+    0
+}
+@fn main()->i32 {
+    let s=unsigned_maps@();
+    if s!=0{return s;}
+    signed_maps@()
+}

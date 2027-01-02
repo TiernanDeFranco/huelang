@@ -1,0 +1,8 @@
+pub trait Graph<Input=u32>[Node] {
+    pub fn node(self,input:Input)->Node;
+}
+pub fn both<A:Graph[Node=u32],B:Graph<Input=u16>[Node=u16]>(a:A,b:B)->(A[Node],B[Node]) {
+    let x:A[Node]=a.node(7);
+    let y:B[Node]=b.node(11);
+    (x,y)
+}

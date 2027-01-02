@@ -1,0 +1,36 @@
+//! Genuine GPU-only computation. No render imports or graphics configuration.
+use std::gpu;
+use std::gpu::kernels::square;
+use pkg::custom;
+@fn main()->i32 {
+    let mut status:i32=0;
+    let kernel=#gpu::prepare[square,8,&mut status];
+    if kernel.is_null(){return status;}
+    let input:[u32;8]=[0,1,2,3,65535,65536,4294967295,123456789];
+    let expect:[u32;8]=[0,1,4,9,4294836225,0,1,2537071545];
+    let mut output:[u32;8]=[0,0,0,0,0,0,0,0];
+    for repeat in 0..3 {
+        status=gpu::map(kernel,&input,&mut output);
+        if status!=gpu::ok(){gpu::close(kernel);return status;}
+        for i in 0..8 {if output[i]!=expect[i]{gpu::close(kernel);return 1;}}
+    }
+    let oversized:[u32;9]=[0,0,0,0,0,0,0,0,0];
+    let mut sentinel:[u32;9]=[77,77,77,77,77,77,77,77,77];
+    status=gpu::map(kernel,&oversized,&mut sentinel);
+    if status!=gpu::limit(){gpu::close(kernel);return 2;}
+    for i in 0..9 {if sentinel[i]!=77{gpu::close(kernel);return 3;}}
+    let empty:[u32;0]=[];
+    let mut empty_out:[u32;0]=[];
+    status=gpu::map(kernel,&empty,&mut empty_out);
+    gpu::close(kernel);
+    if status!=gpu::ok(){return status;}
+    let custom_kernel=#gpu::prepare[custom,7,&mut status];
+    if custom_kernel.is_null(){return status;}
+    let values:[u32;7]=[1,2,3,4,5,6,7];
+    let mut results:[u32;7]=[0,0,0,0,0,0,0];
+    status=gpu::map(custom_kernel,&values,&mut results);
+    gpu::close(custom_kernel);
+    if status!=gpu::ok(){return status;}
+    for i in 0..7 {if results[i]!=custom::cpu(values[i],u32(i)){return 4;}}
+    0
+}

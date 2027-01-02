@@ -31,6 +31,13 @@ mod default_backend;
 
 #[path = "c_cache.rs"]
 mod c_cache;
+#[cfg(windows)]
+#[path = "hermetic_c.rs"]
+mod hermetic_c;
+#[cfg(windows)]
+pub(super) fn validate_hermetic_roots(roots:&[PathBuf])->Result<(),String>{hermetic_c::validate_roots(roots)}
+#[cfg(not(windows))]
+mod hermetic_c {pub(super) struct Snapshot;}
 #[cfg(all(target_os="macos",target_arch="aarch64"))]
 #[path = "apple_c_cache.rs"]
 mod apple_c_cache;
@@ -101,6 +108,8 @@ pub(super) struct Options {
     pub c_library_paths: Vec<PathBuf>,
     pub c_defines: Vec<OsString>,
     pub c_cache: bool,
+    pub c_hermetic_cache: bool,
+    pub c_hermetic_roots: Vec<PathBuf>,
     pub shared_cache: Option<PathBuf>,
     pub deny_trusted_c: bool,
     pub allow_trusted_c: Vec<String>,
@@ -487,7 +496,7 @@ pub(super) fn run(
             });
             phases["retain_unused_verified"] = json!(options.optimizations.retain_unused_verified);
             if let Some(t)=&built.c_phase_timing {
-                phases["c_phase_timings"]=json!({"input_stage_wall_ms":t.input_stage_wall_ms,"cache_identity_wall_ms":t.cache_identity_wall_ms,"worker_wall_ms":t.worker_wall_ms,"preprocess_worker_elapsed_sum_ms":t.preprocess_sum_ms,"cache_lookup_worker_elapsed_sum_ms":t.cache_lookup_sum_ms,"compile_worker_elapsed_sum_ms":t.compile_sum_ms,"cache_publish_worker_elapsed_sum_ms":t.cache_publish_sum_ms,"integrated_preprocess_compile_calls":t.integrated_compile_calls});
+                phases["c_phase_timings"]=json!({"input_stage_wall_ms":t.input_stage_wall_ms,"cache_identity_wall_ms":t.cache_identity_wall_ms,"worker_wall_ms":t.worker_wall_ms,"preprocess_worker_elapsed_sum_ms":t.preprocess_sum_ms,"cache_lookup_worker_elapsed_sum_ms":t.cache_lookup_sum_ms,"compile_worker_elapsed_sum_ms":t.compile_sum_ms,"cache_publish_worker_elapsed_sum_ms":t.cache_publish_sum_ms,"integrated_preprocess_compile_calls":t.integrated_compile_calls,"hermetic_preprocess_hits":t.hermetic_hits,"hermetic_asm_fallbacks":t.hermetic_fallbacks});
             }
             phases["native_body_copy_workers"] = json!(native_body_copy_workers);
             phases["object_cache_key_ms"] = json!(object_cache_times.0);
@@ -1119,6 +1128,8 @@ fn clear_run(dir: &Path) -> io::Result<()> {
             && !is_blob
             && !is_unit
             && !huelib_consumer::is_staged_library(name)
+            && name!="hermetic-overlay.json"
+            && !name.strip_prefix("hermetic-").and_then(|n|n.strip_suffix(".input")).is_some_and(|n|n.parse::<usize>().is_ok())
         {
             continue;
         }
@@ -1149,6 +1160,8 @@ struct CPhaseTiming {
     compile_sum_ms:f64,
     cache_publish_sum_ms:f64,
     integrated_compile_calls:usize,
+    hermetic_hits:usize,
+    hermetic_fallbacks:usize,
 }
 #[derive(Default)]
 struct CUnitTiming {
@@ -1158,6 +1171,9 @@ struct CUnitTiming {
     compile_ms:f64,
     cache_publish_ms:f64,
     integrated_compile:bool,
+    hermetic_hit:bool,
+    hermetic_fallback:bool,
+    fast_record:Option<(String,String)>,
 }
 fn optional_elapsed(start:Option<Instant>)->f64 {start.map_or(0.,|s|super::ms(s.elapsed()))}
 struct Built {
@@ -1285,6 +1301,10 @@ fn compile(
     } else {
         options
     };
+    #[cfg(windows)]
+    if options.c_hermetic_cache {
+        hermetic_c::validate_output_paths([Some(output),options.debug_artifact.as_deref(),options.link_map.as_deref()].into_iter().flatten())?;
+    }
     let output = build_file(output)?;
     let debug_artifact = options
         .debug_artifact
@@ -1497,6 +1517,14 @@ fn compile(
         if shared_apple && apple_objc_unit(unit) {apple_objc_objects.as_ref()}
         else {object_cache.as_ref().filter(|_|shared_windows || (shared_apple && apple_cache_unit(unit)) || (!shared_apple && unit.foreign.is_some()))}
     };
+    #[cfg(windows)]
+    let hermetic = if options.c_hermetic_cache && units.iter().any(|u|u.foreign.is_some()&&u.path.is_absolute()) {
+        let tools=toolchain.as_ref().ok_or("hermetic C tools unavailable")?;
+        let snapshot=hermetic_c::Snapshot::capture(&workspace,tools,sources,&units,options,&flags,&outputs)?;
+        object_cache.as_ref().ok_or("hermetic C requires object cache")?.verify_compiler(Path::new(&tools.driver),jobs).map_err(|e|e.to_string())?;
+        Some(snapshot)
+    }else{None};
+    #[cfg(not(windows))]let hermetic:Option<hermetic_c::Snapshot>=None;
     let cache_identity_wall_ms=optional_elapsed(identity_started);
     let compile_unit = |(index, unit): (usize, &Unit)| {
         codegen(
@@ -1508,6 +1536,7 @@ fn compile(
             options,
             &flags,
             cache_for(unit),
+            hermetic.as_ref(),
         )
         .map_err(|message| BuildFailure {
             message,
@@ -1519,13 +1548,21 @@ fn compile(
         compile_unit((index, &units[index]))
     })?;
     let worker_wall_ms=optional_elapsed(worker_started);
+    #[cfg(windows)]if hermetic.is_some(){
+        let cache=object_cache.as_ref().ok_or("hermetic C cache unavailable")?;
+        cache.verify_compiler(Path::new(&toolchain.as_ref().expect("hermetic C tools").driver),jobs).map_err(|e|e.to_string())?;
+        for result in &results{if let Some((fast,key))=&result.fast_record{cache.store_fast(fast,key).map_err(|e|e.to_string())?;}}
+    }
+    // All actual C reads and cache-reference publication are complete. The
+    // ordinary linker must be free to create/rename its private output.
+    drop(hermetic);
     let c_cache_hits=results.iter().filter(|result|result.hit).count();
     let c_phase_timing=options.detailed_timings.then(||{
         let mut t=CPhaseTiming{input_stage_wall_ms,cache_identity_wall_ms,worker_wall_ms,..Default::default()};
         for result in &results {
             t.preprocess_sum_ms+=result.preprocess_ms;t.cache_lookup_sum_ms+=result.cache_lookup_ms;
             t.compile_sum_ms+=result.compile_ms;t.cache_publish_sum_ms+=result.cache_publish_ms;
-            t.integrated_compile_calls+=usize::from(result.integrated_compile);
+            t.integrated_compile_calls+=usize::from(result.integrated_compile);t.hermetic_hits+=usize::from(result.hermetic_hit);t.hermetic_fallbacks+=usize::from(result.hermetic_fallback);
         }
         t
     });
@@ -1536,7 +1573,7 @@ fn compile(
         super::ms(write.elapsed())
     };
     let c_compile_invocations = units.len() - c_cache_hits
-        + units.iter().filter(|unit|cache_for(unit).is_some()).count();
+        + units.iter().filter(|unit|cache_for(unit).is_some()).count() - results.iter().filter(|r|r.hermetic_hit).count();
     let start = Instant::now();
     #[allow(unused_mut)]
     let mut objects: Vec<_> = direct
@@ -1854,8 +1891,12 @@ fn codegen(
     options: &Options,
     flags: &ForeignFlags,
     cache: Option<&c_cache::ObjectCache>,
+    hermetic:Option<&hermetic_c::Snapshot>,
 ) -> Result<CUnitTiming, String> {
     let mut timing=CUnitTiming::default();
+    let mut uncached_preprocessed:Option<PathBuf>=None;
+    #[cfg(windows)]let sealed=hermetic.filter(|_|unit.foreign.is_some()&&unit.path.is_absolute());
+    #[cfg(not(windows))]let _=hermetic;
     let input = if let Some(cache) = cache {
         toolchain.check_apple_cache_identity()?;
         let objc=cfg!(all(target_os="macos",target_arch="aarch64")) && apple_objc_unit(unit);
@@ -1870,8 +1911,17 @@ fn codegen(
         configure_profile(&mut preprocess, options.release, unit.foreign.is_none());
         configure_cpu(&mut preprocess, options.optimizations.target_cpu, unit.foreign.is_none());
         if let Some(origin) = unit.foreign {
-            configure_c_flags(&mut preprocess, dir, sources, origin, options, flags);
+            #[cfg(windows)]let quote=sealed.map_or(dir,|x|x.virtual_scratch.as_path());
+            #[cfg(not(windows))]let quote=dir;
+            configure_c_flags(&mut preprocess, quote, sources, origin, options, flags);
         }
+        #[cfg(windows)]let fast=if let Some(s)=sealed{
+            preprocess.args(["--no-default-config","-Werror=date-time"]).env("SOURCE_DATE_EPOCH","946684800").env("TZ","UTC0");
+            let key=cache.fast_key(&s.digest,&preprocess);
+            let start=options.detailed_timings.then(Instant::now);
+            if cache.restore_fast(&key,&dir.join(object_name(index))).map_err(|e|e.to_string())?{timing.hit=true;timing.hermetic_hit=true;timing.cache_lookup_ms=optional_elapsed(start);return Ok(timing);}
+            preprocess.arg("-ivfsoverlay").arg(s.overlay()?);Some(key)
+        }else{None};
         let started=options.detailed_timings.then(Instant::now);
         invoke(preprocess, toolchain.name(), "C preprocessing")?;
         timing.preprocess_ms=optional_elapsed(started);
@@ -1881,12 +1931,19 @@ fn codegen(
         let closed=apple_c_cache::closed_c_asm(&absolute);
         #[cfg(not(all(target_os="macos",target_arch="aarch64")))]
         let closed=true;
-        let found=if !closed { None } else { match cache.key(&absolute, options.release, unit.foreign.is_some(),options.optimizations.target_cpu) {
+        #[cfg(windows)]if sealed.is_some()&&!hermetic_c::closed_asm(&absolute){
+            // Preserve already validated closed C preprocessing even when
+            // the assembler may read files. Compile this exact .i uncached;
+            // no object/fast alias publication or second unsealed -E path.
+            uncached_preprocessed=Some(path.clone());timing.hermetic_fallback=true;
+        }
+        let found=if !closed||uncached_preprocessed.is_some() { None } else { match cache.key(&absolute, options.release, unit.foreign.is_some(),options.optimizations.target_cpu) {
             Ok(key) => {
+                #[cfg(windows)]let key=if sealed.is_some(){blake3::hash(format!("Hue sealed C object v3:{key}").as_bytes()).to_hex().to_string()}else{key};
                 let output = dir.join(object_name(index));
                 match cache.restore(&key, &output) {
-                    Ok(true) => {timing.hit=true;timing.cache_lookup_ms=optional_elapsed(lookup_started);return Ok(timing);},
-                    Ok(false) => Some((key, path)),
+                    Ok(true) => {timing.hit=true;#[cfg(windows)]if let Some(fast)=fast{timing.fast_record=Some((fast,key));}timing.cache_lookup_ms=optional_elapsed(lookup_started);return Ok(timing);},
+                    Ok(false) => {#[cfg(windows)]if let Some(fast)=fast{timing.fast_record=Some((fast,key.clone()));}Some((key, path))},
                     Err(_) if options.shared_cache.is_some() => None,
                     Err(error) => return Err(error.to_string()),
                 }
@@ -1898,16 +1955,27 @@ fn codegen(
     } else {
         None
     };
-    timing.integrated_compile=input.is_none();
+    timing.integrated_compile=input.is_none()&&uncached_preprocessed.is_none();
     let mut codegen = toolchain.command(dir);
     codegen.args(["-std=c11", "-c"]);
+    #[cfg(windows)]if sealed.is_some()&&input.is_some(){codegen.arg("--no-default-config").env("SOURCE_DATE_EPOCH","946684800").env("TZ","UTC0");}
     if input.is_some() && cfg!(all(target_os="macos",target_arch="aarch64")) && apple_objc_unit(unit) {codegen.args(["-x","objective-c-cpp-output"]);}
-    codegen.arg(input.as_ref().map_or(&unit.path, |(_, path)| path))
+    codegen.arg(input.as_ref().map(|(_,path)|path).or(uncached_preprocessed.as_ref()).unwrap_or(&unit.path))
         .arg("-o")
         .arg(object_name(index));
     if input.is_none()
         && let Some(origin) = unit.foreign
     {
+        #[cfg(windows)]
+        if let (Some(_),Some(snapshot))=(&uncached_preprocessed,sealed){
+            // Driver-level -I/-iquote are discarded on .i input. Explicit
+            // one-argument cc1 forwarding preserves assembler lookup order
+            // without sending C source through preprocessing again.
+            configure_asm_search(&mut codegen, dir, sources, origin, flags, snapshot.asm_system_paths(toolchain)?);
+        }else{
+            configure_c_flags(&mut codegen, dir, sources, origin, options, flags);
+        }
+        #[cfg(not(windows))]
         configure_c_flags(&mut codegen, dir, sources, origin, options, flags);
     }
     configure_profile(&mut codegen, options.release, unit.foreign.is_none());
@@ -1950,6 +2018,21 @@ fn configure_profile(command: &mut Command, release: bool, generated: bool) {
     } else {
         command.arg("-O0");
     }
+}
+
+#[cfg(windows)]
+fn configure_asm_search(
+    command:&mut Command, scratch:&Path, sources:&Sources, origin:Span,
+    flags:&ForeignFlags, system:&[PathBuf],
+){
+    let mut forward=|name:&str,path:&Path|{
+        command.arg("-Xclang").arg(name).arg("-Xclang").arg(tool_path(path).as_ref());
+    };
+    forward("-iquote",scratch);
+    if let Some(path)=sources.files.get(origin.file).and_then(|source|fs::canonicalize(&source.path).ok())
+        && let Some(parent)=path.parent(){forward("-iquote",parent);}
+    for path in &flags.include_dirs{forward("-I",path);}
+    for path in system{forward("-internal-isystem",path);}
 }
 
 fn configure_c_flags(

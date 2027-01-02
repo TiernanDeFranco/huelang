@@ -129,7 +129,7 @@ fn unused_missing_closer_wrapper_has_no_permission_or_proof_and_signature_only_c
 
 #[test]
 fn missing_closer_ctfe_is_rejected_before_raw_pointer_arguments_are_evaluated(){
-    let f=Fixture::new(&format!("{DECL}{MISSING}{WRAPPERS}fn main()->i32{{let mut x:()=();let n=#observe[^mut x];n}}"));
+    let f=Fixture::new(&format!("{DECL}{MISSING}{WRAPPERS}fn main()->i32{{let mut x:()=();let n=#observe(^mut x);n}}"));
     let mut s=Session::default();s.set_source_os(SourceOs::Windows);
     let c=f.check(&mut s);
     assert!(c.diagnostics.iter().any(|d|d.code=="HUE-C003"&&d.message.contains("Disk::close")&&d.related.iter().any(|r|r.message.contains("unavailable BorrowHandle closer"))),"{:#?}",c.diagnostics);

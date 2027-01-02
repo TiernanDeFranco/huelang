@@ -140,7 +140,7 @@ and the current limits.
 
 ## Compiler directives
 
-Use `#[name(arguments)]` or `#[name]` for declaration attributes and compiler directives, and `#name[arguments]` for staged macro calls. The old directive spelling is rejected with a repair hint. A block payload goes inside the brackets: `#name[: { ... }]`. To pin a negative test to one diagnostic, use `#[assert_fail("HUE-M009", { ... })]`. Use brackets for macro invocation arguments; use parentheses inside declaration attributes.
+Use `#[name(arguments)]` or `#[name]` for declaration attributes and compiler directives, and `#name[arguments]` for staged macro calls. Use `#function(arguments)` for ordinary compile-time function calls, including `#module::function(arguments)` and the explicit allocation marker `#function@(arguments)` when required. The old directive spelling is rejected with a repair hint. A block payload goes inside the brackets: `#name[: { ... }]`. To pin a negative test to one diagnostic, use `#[assert_fail("HUE-M009", { ... })]`. Use brackets for macro invocation arguments; use parentheses inside declaration attributes.
 
 | Word | Meaning and use |
 | --- | --- |

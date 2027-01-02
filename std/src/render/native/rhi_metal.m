@@ -4,6 +4,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "metal_frame_ring.h"
 #include "rhi_metal.h"
+#include "metal_compute_wire.h"
 #include "rhi_texture_chain.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -36,9 +37,6 @@
 #define METAL_COMPUTE_ROW_BASE (METAL_TARGET_ROW_BASE+METAL_TARGETS)
 #define METAL_ROW_COUNT (METAL_COMPUTE_ROW_BASE+METAL_COMPUTES)
 #define METAL_HEAP_BYTES (METAL_BUFFER_HEAP*8+METAL_TEXTURE_HEAP*8+METAL_SAMPLER_HEAP*8+METAL_BUFFER_HEAP*4)
-#define METAL_COMPUTE_GROUPS 65535u
-#define METAL_COMPUTE_WIDTH 256u
-#define METAL_COMPUTE_ELEMENTS (16u*1024u*1024u)
 enum { METAL_BUFFER=1, METAL_TEXTURE, METAL_SAMPLER, METAL_PIPELINE, METAL_TARGET, METAL_COMPUTE };
 typedef struct { uint32_t handle_base, row_base, count; } MetalPool;
 static const MetalPool pools[]={
@@ -808,28 +806,11 @@ static rhi_result_t readback(void*state,rhi_target_t h,rhi_target_readback_desc_
  * offline MTLB and declared workgroup width. Slots 0,1,29,30 are a fixed
  * compiler/host ABI: input, output, count, logical byte lengths. No runtime
  * source compiler, resource heap, or storage binding array is involved. */
-static int compute_packet(const uint32_t*words,size_t bytes,uint32_t width,rhi_metal_shader_t*out){
-    if(bytes<20||bytes%4||words[0]!=UINT32_C(0x31434d48)||words[3]!=width||words[4])return 0;
-    if(!width||width>METAL_COMPUTE_WIDTH)return 0;
-    size_t library=words[1],entry=words[2];
-    if(library<4||library>16u*1024u*1024u||entry<2||entry>256)return 0;
-    size_t ew=(entry+3)/4,lw=(library+3)/4;
-    if(bytes/4!=5+ew+lw)return 0;
-    const unsigned char*name=(const unsigned char*)(words+5);
-    const unsigned char*lib=(const unsigned char*)(words+5+ew);
-    if(name[entry-1]!=0||memcmp(lib,"MTLB",4))return 0;
-    for(size_t i=0;i<entry-1;++i)if(!((name[i]>='a'&&name[i]<='z')||(name[i]>='A'&&name[i]<='Z')||
-        (name[i]>='0'&&name[i]<='9')||name[i]=='_'))return 0;
-    for(size_t i=entry;i<ew*4;++i)if(name[i])return 0;
-    for(size_t i=library;i<lw*4;++i)if(lib[i])return 0;
-    memset(out,0,sizeof(*out));out->library=lib;out->library_size=library;out->entry=(const char*)name;
-    return 1;
-}
 static rhi_result_t compute_create(void*state,const uint32_t*words,size_t bytes,uint32_t width,uint32_t capacity,uint32_t*out){@autoreleasepool{
     MetalState*s=state;rhi_metal_shader_t artifact;
-    if(!compute_packet(words,bytes,width,&artifact))return RHI_ERROR_INVALID_ARGUMENT;
-    if(width>s->device.maxThreadsPerThreadgroup.width||capacity>METAL_COMPUTE_ELEMENTS||
-        capacity>s->device.maxBufferLength/4||1+(capacity-1)/width>METAL_COMPUTE_GROUPS)return RHI_ERROR_UNSUPPORTED;
+    if(!hue_metal_parse_compute(words,bytes,width,&artifact))return RHI_ERROR_INVALID_ARGUMENT;
+    if(width>s->device.maxThreadsPerThreadgroup.width||capacity>HUE_METAL_COMPUTE_ELEMENTS||
+        capacity>s->device.maxBufferLength/4||1+(capacity-1)/width>HUE_METAL_COMPUTE_GROUPS)return RHI_ERROR_UNSUPPORTED;
     MetalSlot slot;if(!reserve_slot(s,METAL_COMPUTE,NO,&slot))return RHI_ERROR_LIMIT;
     id<MTLFunction> fn=load_function(s,&artifact,NO);
     if(!fn||fn.functionType!=MTLFunctionTypeKernel){[fn release];cancel_slot(&slot);return RHI_ERROR_INVALID_ARGUMENT;}
@@ -874,8 +855,8 @@ static rhi_result_t compute_run(void*state,uint32_t handle,const uint32_t*in,uin
 static rhi_result_t compute_destroy(void*state,uint32_t handle){return remove_kind(state,handle,METAL_COMPUTE);}
 static void caps(const void*state,rhi_capabilities_t*out){
     const MetalState*s=state;out->compute=1;out->timestamps=1;
-    out->max_workgroup_size=(uint32_t)MIN(s->device.maxThreadsPerThreadgroup.width,METAL_COMPUTE_WIDTH);
-    out->max_workgroups=METAL_COMPUTE_GROUPS;out->max_texture_size=16384;out->max_buffers=METAL_PERSISTENT_BUFFERS;out->max_textures=METAL_TEXTURE_HEAP;out->max_samplers=pool_count(s,METAL_SAMPLER);out->max_pipelines=METAL_PIPELINES;out->upload_capacity=METAL_UPLOAD_CAPACITY;out->max_frame_uploads=METAL_TRANSIENT_BUFFERS;out->rgba8_srgb=1;out->bc_compression=bc_supported(s);
+    out->max_workgroup_size=(uint32_t)MIN(s->device.maxThreadsPerThreadgroup.width,HUE_METAL_COMPUTE_WIDTH);
+    out->max_workgroups=HUE_METAL_COMPUTE_GROUPS;out->max_texture_size=16384;out->max_buffers=METAL_PERSISTENT_BUFFERS;out->max_textures=METAL_TEXTURE_HEAP;out->max_samplers=pool_count(s,METAL_SAMPLER);out->max_pipelines=METAL_PIPELINES;out->upload_capacity=METAL_UPLOAD_CAPACITY;out->max_frame_uploads=METAL_TRANSIENT_BUFFERS;out->rgba8_srgb=1;out->bc_compression=bc_supported(s);
 }
 static uint32_t live_count(const MetalState*s,uint32_t begin,uint32_t count){
     uint32_t total=0;

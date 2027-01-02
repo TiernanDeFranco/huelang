@@ -109,6 +109,7 @@ contextual_words! {
     Req => "req",
     Serialize => "serialize",
     Default => "default",
+    Where => "where",
     Forward => "forward",
     Spec => "spec",
     Static => "static",
@@ -957,6 +958,12 @@ pub struct TraitDecl {
     pub associated: Option<String>,
     #[serde(default)]
     pub additional_associated: Vec<String>,
+    #[serde(default)]
+    pub associated_parameters:Vec<TraitParameter>,
+    #[serde(default)]
+    pub input_parameters:Vec<TraitParameter>,
+    #[serde(default)]
+    pub where_predicates:Vec<WherePredicate>,
     pub name: String,
     pub generics: Vec<String>,
     pub methods: Vec<Method>,
@@ -966,12 +973,32 @@ impl TraitDecl {
     pub fn associated_names(&self) -> impl Iterator<Item = &String> {
         self.associated.iter().chain(self.additional_associated.iter())
     }
+    /// The ordinary verifier stores output names after input names in its
+    /// internal type argument list; source-level output identity stays separate.
+    pub fn input_generics(&self) -> &[String] {
+        &self.generics[..self.generics.len().saturating_sub(self.associated_names().count())]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TraitParameter {
+    pub name:String,
+    pub bound:Option<Type>,
+    pub default:Option<Type>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WherePredicate {
+    pub subject:Type,
+    pub bound:Type,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AssociatedValue {
     Type(Type),
     CLayout(Vec<StructField>),
+    // Compiler normalization only. The source AST retains header arguments.
+    Infer,
+    Default,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1000,6 +1027,10 @@ pub struct ImplDecl {
     pub plain_generics: Vec<String>,
     #[serde(default)]
     pub plain_capacity: Option<String>,
+    #[serde(default)]
+    pub generic_parameters:Vec<TraitParameter>,
+    #[serde(default)]
+    pub where_predicates:Vec<WherePredicate>,
     pub trait_ty: Type,
     pub target: Type,
     pub methods: Vec<Method>,
@@ -1205,6 +1236,14 @@ pub struct Type {
     pub span: Span,
 }
 
+/// An authored associated output in a trait reference. The optional name
+/// is resolved against its declaration, never against an arbitrary type name.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AssociatedArgument {
+    pub name: Option<String>,
+    pub value: Type,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TypeKind {
     Named(Vec<String>),
@@ -1215,6 +1254,20 @@ pub enum TypeKind {
         header: std::sync::Arc<std::path::PathBuf>,
     },
     Generic(Vec<String>, Vec<Type>),
+    /// Input arguments and implementor outputs remain distinct until the
+    /// resolved trait identity validates them.
+    AssociatedRef {
+        path: Vec<String>,
+        inputs: Vec<Type>,
+        #[serde(default)]
+        input_names:Vec<Option<String>>,
+        outputs: Vec<AssociatedArgument>,
+    },
+    /// A type-position projection, not expression indexing.
+    Projection(Box<Type>, String),
+    /// Named enum subset in type position; one-member spellings are
+    /// disambiguated from associated projections by nominal resolution.
+    EnumSubset(Box<Type>, Vec<String>),
     CapacityGeneric(Vec<String>, Vec<Type>, usize),
     /// A capacity expression awaiting a compile-time value specialization.
     CapacityExpression(Vec<String>, Vec<Type>, Box<Expr>),
@@ -1351,6 +1404,14 @@ pub struct QuoteInterpolation {
     pub expression: Expr,
 }
 
+/// Preserve authored delimiters until the staged name is resolved. A token
+/// group alone cannot distinguish an imported macro from an ordinary function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StageInvocationForm {
+    Macro,
+    Function(AllocationEffect),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExprKind {
     Int(u128),
@@ -1368,6 +1429,15 @@ pub enum ExprKind {
     StageInvoke {
         path: Vec<String>,
         args: Vec<TokenTree>,
+        form: StageInvocationForm,
+        /// Authored final name for ordinary local shadowing even when a
+        /// scoped import rewrote the resolved path to a hidden alias.
+        name_span: Span,
+        /// Exact authored outer delimiter span for a resolved repair hint.
+        arguments_span: Span,
+        // Ordinary arguments are parsed after resolving the callee; preserve
+        // the lexical import scope of the original expression.
+        argument_imports: Vec<BTreeMap<String, (String, Span)>>,
     },
     Quote(Quotation),
     Bool(bool),
@@ -1431,6 +1501,8 @@ pub enum ExprKind {
     ArrowClosure { params: Vec<ClosureParam>, body: Box<Expr> },
     /// Resolved, declared build input. Never parsed as per-byte tokens.
     AssetBytes { bytes: std::sync::Arc<[u8]>, text: bool },
+    /// Internal staged query produced only by the shipped GPU prepare macro.
+    GpuKernelArtifact { path: Vec<String>, width: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1852,6 +1924,16 @@ pub fn parse_call_arguments_range(
         p.list(TokenKind::Eof, "the end of the argument list", |p| {
             p.expr(0)
         })
+    })
+}
+
+pub(crate) fn parse_staged_call_arguments_range(
+    file: usize, text: &str, start: usize, end: usize,
+    imports: Vec<BTreeMap<String, (String, Span)>>,
+) -> (Option<Vec<Expr>>, Vec<Diagnostic>) {
+    fragment_range(file, text, start, end, |p| {
+        p.import_scopes = imports;
+        p.list(TokenKind::Eof, "the end of the argument list", |p| p.expr(0))
     })
 }
 
@@ -3709,11 +3791,50 @@ impl<'a> Parser<'a> {
     fn trait_decl(&mut self) -> Parse<TraitDecl> {
         self.bump();
         let name = self.name_as(HighlightKind::Type)?;
-        let mut generics = self.generic_names()?;
+        let mut input_parameters=Vec::new();
+        if self.eat(TokenKind::Lt) {
+            loop {
+                let name=self.name_as(HighlightKind::Type)?;
+                let bound=if self.eat(TokenKind::Colon){Some(self.trait_ty()?)}else{None};
+                let default=if self.eat(TokenKind::Eq){Some(self.ty()?)}else{None};
+                input_parameters.push(TraitParameter{name,bound,default});
+                if !self.eat(TokenKind::Comma)||self.at(TokenKind::Gt)||self.at(TokenKind::Ge){break;}
+            }
+            self.type_gt()?;
+        }
+        let mut generics=input_parameters.iter().map(|parameter|parameter.name.clone()).collect::<Vec<_>>();
+        let mut header_outputs = Vec::new();
+        let mut associated_parameters=Vec::new();
+        if self.eat(TokenKind::LBracket) {
+            if self.at(TokenKind::RBracket) {
+                self.error(self.peek().span, "An associated output list must declare at least one name");
+                return Err(());
+            }
+            associated_parameters=self.list(TokenKind::RBracket,"`]` after associated output parameters",|p|{
+                let name=p.name_as(HighlightKind::Type)?;
+                let bound=if p.eat(TokenKind::Colon){Some(p.trait_ty()?)}else{None};
+                let default=if p.eat(TokenKind::Eq){Some(p.ty()?)}else{None};
+                Ok(TraitParameter{name,bound,default})
+            })?;
+            header_outputs=associated_parameters.iter().map(|parameter|parameter.name.clone()).collect();
+            let distinct = header_outputs.iter().collect::<BTreeSet<_>>();
+            if distinct.len()!=header_outputs.len() || header_outputs.len()>8 || header_outputs.iter().any(|name| name=="_" || name=="Self" || generics.contains(name)) {
+                self.error(self.previous,"Associated output parameters must be distinct named types (at most eight)");
+                return Err(());
+            }
+        }
+        let where_predicates=self.where_predicates()?;
         self.expect(TokenKind::LBrace, "`{` before trait methods")?;
         // An associated type is a single implied argument of the concrete
         // trait, selected by its implementing type instead of its caller.
-        let associated = if self.next_name_is(0, Word::Type) {
+        let associated = if !header_outputs.is_empty() {
+            if self.next_name_is(0, Word::Type) {
+                self.error(self.peek().span, "Declare associated outputs in brackets or with legacy body type declarations, not both");
+                return Err(());
+            }
+            generics.extend(header_outputs.iter().cloned());
+            Some(header_outputs.remove(0))
+        } else if self.next_name_is(0, Word::Type) {
             if !generics.is_empty() {
                 self.error(
                     self.peek().span,
@@ -3729,7 +3850,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let mut additional_associated = Vec::new();
+        let mut additional_associated = header_outputs;
         while associated.is_some() && self.next_name_is(0, Word::Type) {
             self.bump_as(HighlightKind::Keyword);
             let output = self.name_as(HighlightKind::Type)?;
@@ -3745,30 +3866,68 @@ impl<'a> Parser<'a> {
         Ok(TraitDecl {
             associated,
             additional_associated,
+            associated_parameters,
+            input_parameters,
+            where_predicates,
             name,
             generics,
             methods,
         })
     }
 
+    fn where_predicates(&mut self)->Parse<Vec<WherePredicate>>{
+        let mut predicates=Vec::new();
+        if self.next_name_is(0,Word::Where) {
+            self.bump_as(HighlightKind::Keyword);
+            loop {
+                let subject=self.ty()?;
+                self.expect(TokenKind::Colon,"`:` between where subject and its trait bound")?;
+                let bound=self.trait_ty()?;
+                predicates.push(WherePredicate{subject,bound});
+                if predicates.len()>8{self.error(self.previous,"An implementation or trait accepts at most eight where predicates");return Err(());}
+                if !self.eat(TokenKind::Comma)||self.at(TokenKind::LBrace){break;}
+            }
+        }
+        Ok(predicates)
+    }
+
+    fn implementation_parameters(&mut self)->Parse<(Vec<TraitParameter>,Option<String>)>{
+        use TokenKind::*;
+        let mut parameters=Vec::new();
+        if !self.eat(Lt){return Ok((parameters,Option::None));}
+        while !self.at(Semi){
+            let name=self.name()?;
+            let bound=if self.eat(Colon){Some(self.trait_ty()?)}else{Option::None};
+            let default=if self.eat(Eq){Some(self.ty()?)}else{Option::None};
+            parameters.push(TraitParameter{name,bound,default});
+            if !self.eat(Comma)||self.at(Gt)||self.at(Ge)||self.at(Semi){break;}
+        }
+        let capacity=if self.eat(Semi){
+            let name=self.name()?;
+            if parameters.iter().any(|param|param.name==name){self.error(self.previous,"A value parameter must have a distinct name");return Err(());}
+            if self.eat(Comma)&&!self.at(Gt)&&!self.at(Ge){self.error(self.previous,"An implementation accepts at most one capacity parameter");return Err(());}
+            Some(name)
+        }else{Option::None};
+        self.type_gt()?;
+        Ok((parameters,capacity))
+    }
+
     fn impl_decl(&mut self) -> Parse<ItemKind> {
         use TokenKind::*;
         self.bump();
         let start = self.peek().span;
-        let (generics, copy_bounds, trait_bound, second_trait_bound, values) = self.function_generics()?;
-        if let Some(bound)=second_trait_bound {self.error(bound.span,"Two independent interface bounds currently require an ordinary function");return Err(());}
-        if values.len()>1 {
-            self.error(start,"An implementation accepts at most one capacity parameter"); return Err(());
-        }
-        let capacity=values.into_iter().next();
-        let leading_type = self.ty()?;
+        let (generic_parameters,capacity)=self.implementation_parameters()?;
+        let generics=generic_parameters.iter().map(|parameter|parameter.name.clone()).collect::<Vec<_>>();
+        let leading_type = self.trait_ty()?;
         if self.eat(For) {
-            if trait_bound.is_some() || !copy_bounds.is_empty() {
-                self.error(start,"Bounds on trait implementation headers are not yet supported");return Err(());
-            }
             let target = self.ty()?;
+            let where_predicates=self.where_predicates()?;
             self.expect(LBrace, "`{` before implementation methods")?;
             let associated = if self.next_name_is(0, Word::Type) {
+                if matches!(&leading_type.kind, TypeKind::AssociatedRef {outputs,..} if !outputs.is_empty()) {
+                    self.error(self.peek().span, "Specify associated outputs in the impl header or legacy body types, not both");
+                    return Err(());
+                }
                 self.bump_as(HighlightKind::Keyword);
                 let name = self.name_as(HighlightKind::Type)?;
                 self.expect(Eq, "`=` before the associated type")?;
@@ -3821,11 +3980,27 @@ impl<'a> Parser<'a> {
                 plain_generics: if associated.is_none() { generics } else { Vec::new() },
                 plain_capacity: if associated.is_none() { capacity } else { Option::None },
                 associated,
+                generic_parameters,
+                where_predicates,
                 trait_ty: leading_type,
                 target,
                 methods,
             }));
         }
+        // Keep the existing inherent-implementation parameter subset.
+        let mut trait_bound=Option::None;
+        for (index,param) in generic_parameters.iter().enumerate(){
+            if param.default.is_some(){self.error(start,"Inherent implementation generic defaults are not supported");return Err(());}
+            if let Some(bound)=&param.bound {
+                if matches!(&bound.kind,TypeKind::Named(path) if path.as_slice()==["Copy"]){continue;}
+                if !matches!(&bound.kind,TypeKind::Named(_)|TypeKind::Generic(..)|TypeKind::AssociatedRef{..}){
+                    self.error(bound.span,"Expected a trait path with optional type arguments");return Err(());
+                }
+                if index!=0||trait_bound.is_some(){self.error(bound.span,"An inherent interface bound must be first");return Err(());}
+                trait_bound=Some(bound.clone());
+            }
+        }
+        if self.next_name_is(0,Word::Where){self.error(start,"Where clauses on inherent implementations are not supported");return Err(());}
         self.expect(LBrace, "`{` before implementation methods")?;
         let (methods, native_bindings, unavailable_methods) = self.inherent_members()?;
         Ok(ItemKind::InherentImpl(InherentImplDecl {
@@ -3845,7 +4020,7 @@ impl<'a> Parser<'a> {
             self.error(self.peek().span, "Open generic impl headers are unsupported. Use concrete trait arguments and a concrete receiver type.");
             return Err(());
         }
-        let trait_ty = self.ty()?;
+        let trait_ty = self.trait_ty()?;
         self.expect(TokenKind::For, "`for` between trait and implementing type")?;
         let target = self.ty()?;
         Ok((trait_ty, target))
@@ -3957,10 +4132,10 @@ impl<'a> Parser<'a> {
             while !self.at(Semi) {
                 let name = self.name()?;
                 if self.eat(Colon) {
-                    let bound = self.ty()?;
+                    let bound = self.trait_ty()?;
                     if matches!(&bound.kind, TypeKind::Named(path) if path == &["Copy"]) {
                         copy_bounds.push(name.clone());
-                    } else if !matches!(bound.kind, TypeKind::Named(_) | TypeKind::Generic(..)) {
+                    } else if !matches!(bound.kind, TypeKind::Named(_) | TypeKind::Generic(..) | TypeKind::AssociatedRef { .. }) {
                         self.error(
                             bound.span,
                             "Expected a trait path with optional type arguments",
@@ -4757,7 +4932,11 @@ impl<'a> Parser<'a> {
     }
 
     fn ty(&mut self) -> Parse<Type> {
-        self.nested(Self::type_inner)
+        self.nested(|parser| parser.type_inner(false))
+    }
+
+    fn trait_ty(&mut self) -> Parse<Type> {
+        self.nested(|parser| parser.type_inner(true))
     }
 
     // Encode a concrete capacity as a synthetic nominal path member. Only the
@@ -4857,9 +5036,10 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn type_inner(&mut self) -> Parse<Type> {
+    fn type_inner(&mut self, trait_reference: bool) -> Parse<Type> {
         use TokenKind::*;
         let start = self.peek().span;
+        let mut input_names=Vec::new();
         let kind = match self.peek().kind {
             Amp => {
                 self.bump();
@@ -4942,12 +5122,16 @@ impl<'a> Parser<'a> {
                     if self.eat(Semi) {
                         self.capacity_expression_type(path, Vec::new(), start)?
                     } else {
-                        let mut args=vec![self.ty()?];
-                        while self.eat(Comma) {
-                            if self.at(Gt) || self.at(Ge) || self.at(Semi) {break;}
-                            args.push(self.ty()?);
+                        let mut args=Vec::new();
+                        loop {
+                            let name=if trait_reference&&self.at(Ident)&&self.next(1)==Some(Eq) {
+                                let name=self.name_as(HighlightKind::Type)?;self.bump();Some(name)
+                            }else{Option::None};
+                            input_names.push(name);args.push(self.ty()?);
+                            if !self.eat(Comma)||self.at(Gt)||self.at(Ge)||self.at(Semi){break;}
                         }
                         if self.eat(Semi) {
+                            if input_names.iter().any(Option::is_some){self.error(start,"Named caller inputs belong to trait references, not capacity types");return Err(());}
                             self.capacity_expression_type(path,args,start)?
                         } else {
                             self.type_gt()?;
@@ -4966,10 +5150,55 @@ impl<'a> Parser<'a> {
                 return Err(());
             }
         };
-        Ok(Type {
-            kind,
-            span: self.finish(start),
-        })
+        let mut ty = Type { kind, span: self.finish(start) };
+        if trait_reference && self.eat(LBracket) {
+            let (path, inputs) = match ty.kind {
+                TypeKind::Named(path) => (path, Vec::new()),
+                TypeKind::Generic(path, inputs) => (path, inputs),
+                _ => {
+                    self.error(ty.span, "Associated output arguments require a named trait reference");
+                    return Err(());
+                }
+            };
+            if self.at(RBracket) {
+                self.error(self.peek().span, "Omit the brackets for an unconstrained associated output bound");
+                return Err(());
+            }
+            let outputs = self.list(RBracket, "`]` after associated output arguments", |p| {
+                let name = if p.at(Ident) && p.next(1)==Some(Eq) {
+                    let name=p.name_as(HighlightKind::Type)?;
+                    p.bump();
+                    Some(name)
+                } else { Option::None };
+                Ok(AssociatedArgument { name, value: p.ty()? })
+            })?;
+            if outputs.len()>8 {
+                self.error(self.previous,"An associated output list accepts at most eight arguments");
+                return Err(());
+            }
+            ty=Type {kind:TypeKind::AssociatedRef {path,inputs,input_names,outputs},span:self.finish(start)};
+        } else if trait_reference&&input_names.iter().any(Option::is_some) {
+            let TypeKind::Generic(path,inputs)=ty.kind else{self.error(start,"Named caller inputs require a trait reference");return Err(());};
+            ty=Type{kind:TypeKind::AssociatedRef{path,inputs,input_names,outputs:Vec::new()},span:self.finish(start)};
+        } else if !trait_reference {
+            while self.eat(LBracket) {
+                let member = self.name_as(HighlightKind::Type)?;
+                if self.eat(Comma) {
+                    let mut variants=vec![member];
+                    while !self.at(RBracket) {
+                        variants.push(self.name_as(HighlightKind::Type)?);
+                        if variants.len()>128 {self.error(self.previous,"Enum subset accepts at most 128 variant names");return Err(());}
+                        if !self.eat(Comma){break;}
+                    }
+                    self.expect(RBracket,"`]` after enum subset variants")?;
+                    ty=Type{kind:TypeKind::EnumSubset(Box::new(ty),variants),span:self.finish(start)};
+                } else {
+                    self.expect(RBracket, "`]` after the one associated output or enum variant name")?;
+                    ty=Type{kind:TypeKind::Projection(Box::new(ty),member),span:self.finish(start)};
+                }
+            }
+        }
+        Ok(ty)
     }
 
     fn capacity_expression_type(&mut self, mut path: Vec<String>, payload: Vec<Type>, span: Span) -> Parse<TypeKind> {
@@ -5030,16 +5259,17 @@ impl<'a> Parser<'a> {
                 self.error(item.span, "Scoped imports need explicit names or a named import group");
                 continue;
             }
-            if self.import_scopes.last().is_some_and(|scope| scope.contains_key(&name)) {
-                self.error(item.span, format!("Duplicate scoped import `{name}`"));
-                continue;
-            }
+            // Scoped aliases in one lexical scope have one hidden spelling,
+            // and are classified into value/macro namespaces by the resolver.
+            // A repeated same-namespace import remains an error there.
             if let Some((previous, _)) = self.import_scopes.iter().rev().find_map(|scope| scope.get(&path[0])) {
                 path[0] = previous.clone();
             }
-            let hidden = format!("$scope_import_{}_{}_{}", start.file, start.start, self.local_imports.len());
             let declaration = self.finish(start);
-            self.import_scopes.last_mut().unwrap().insert(name, (hidden.clone(), declaration));
+            let hidden = self.import_scopes.last().and_then(|scope| scope.get(&name))
+                .map(|(existing, _)| existing.clone())
+                .unwrap_or_else(|| format!("$scope_import_{}_{}_{}", start.file, start.start, self.local_imports.len()));
+            self.import_scopes.last_mut().unwrap().entry(name).or_insert((hidden.clone(), declaration));
             self.local_imports.push(Item { visibility: Visibility::Private, span: item.span,
                 kind: ItemKind::Use { path, alias: Some(hidden) } });
         }
@@ -5770,6 +6000,7 @@ impl<'a> Parser<'a> {
             offset += 1;
             match self.next(offset) {
                 Some(LParen | LBracket) => return true,
+                Some(At) => return self.next(offset + 1) == Some(LParen),
                 Some(PathSep) => offset += 1,
                 _ => return false,
             }
@@ -6328,7 +6559,16 @@ impl<'a> Parser<'a> {
                     ExprKind::ComptimeBlock(self.block()?)
                 } else if self.stage_path_starts() {
                     let path = self.path()?;
-                    self.mark(self.previous, HighlightKind::Macro);
+                    let name_span = self.previous;
+                    let marked = self.eat(At);
+                    let form = if self.at(LBracket) {
+                        self.mark(name_span, HighlightKind::Macro);
+                        StageInvocationForm::Macro
+                    } else {
+                        self.mark(name_span, HighlightKind::Function);
+                        StageInvocationForm::Function(AllocationEffect::from_marker(marked))
+                    };
+                    let open = self.peek().span;
                     let args = if self.at(LBracket) && self.next(1) == Some(Colon) {
                         self.bump();
                         self.bump();
@@ -6336,24 +6576,19 @@ impl<'a> Parser<'a> {
                         self.expect(RBracket, "`]` after staged arguments")?;
                         args
                     } else {
-                        let delimiter = if self.at(LBracket) {
+                        let delimiter = if form == StageInvocationForm::Macro {
                             Delimiter::Bracket
                         } else {
                             Delimiter::Parenthesis
                         };
-                        let open=self.peek().span;
-                        let args=self.token_group(delimiter)?;
-                        if delimiter==Delimiter::Parenthesis {
-                            let span=self.finish(start);
-                            let payload=&self.text[open.end..self.previous.start];
-                            let replacement=format!("#{}[{payload}]",path.join("::"));
-                            let mut d=Diagnostic::error("HUE-P001","Macro invocations use square brackets, not parentheses",span);
-                            d.help.push(format!("Write {replacement} instead."));
-                            self.errors.push(d);
-                        }
-                        args
+                        self.token_group(delimiter)?
                     };
-                    ExprKind::StageInvoke { path, args }
+                    let argument_imports = if form == StageInvocationForm::Macro {
+                        Vec::new()
+                    } else {
+                        self.import_scopes.clone()
+                    };
+                    ExprKind::StageInvoke { path, args, form, name_span, arguments_span: self.finish(open), argument_imports }
                 } else {
                     ExprKind::Comptime(Box::new(self.expr(10)?))
                 }
@@ -7432,10 +7667,11 @@ mod tests {
         else {
             panic!()
         };
-        let ExprKind::StageInvoke { path, args } = &invoke.kind else {
+        let ExprKind::StageInvoke { path, args, form, .. } = &invoke.kind else {
             panic!()
         };
         assert_eq!(path, &["pkg", "query"]);
+        assert_eq!(*form, StageInvocationForm::Macro);
         assert_eq!(args.len(), 3);
         assert!(matches!(
             args[2],
@@ -7882,7 +8118,7 @@ mod tests {
                 #[invariant(n > 0)]
                 #[invariant(n < 100)]
                 while false {}
-                let x = #double[4] + 1;
+                let x = #double(4) + 1;
                 let y = #{ let x = #3; x };
                 let z = [#4, 2];
                 z[#0]
@@ -7907,7 +8143,7 @@ mod tests {
             panic!()
         };
         assert!(
-            matches!(&x.kind, ExprKind::Binary(BinOp::Add, left, _) if matches!(&left.kind, ExprKind::StageInvoke { path, args } if path == &["double"] && args.len() == 1))
+            matches!(&x.kind, ExprKind::Binary(BinOp::Add, left, _) if matches!(&left.kind, ExprKind::StageInvoke { path, args, form:StageInvocationForm::Function(AllocationEffect::Free), .. } if path == &["double"] && args.len() == 1))
         );
         let StmtKind::Let { init: Some(y), .. } = &function.body.stmts[3].kind else {
             panic!()
@@ -8220,6 +8456,29 @@ mod tests {
     }
 
     #[test]
+    fn associated_output_syntax_keeps_reference_and_projection_distinct() {
+        let (module, errors)=parse(0, r#"
+            trait Iterator[Item] { fn next(&self)->Item; }
+            struct Counter {value:u32}
+            impl Iterator[Item=u32] for Counter {fn next(&self)->u32{self.value}}
+            fn next<I:Iterator[Item=u32]>(value:&I)->I[Item]{value.next()}
+        "#);
+        assert!(errors.is_empty(), "{errors:#?}");
+        let ItemKind::Trait(decl)=&module.items[0].kind else{panic!("trait")};
+        assert!(decl.input_generics().is_empty());
+        assert_eq!(decl.associated_names().map(String::as_str).collect::<Vec<_>>(),["Item"]);
+        let ItemKind::Impl(implementation)=&module.items[2].kind else{panic!("impl")};
+        assert!(matches!(&implementation.trait_ty.kind,TypeKind::AssociatedRef {path,inputs,outputs,..}
+            if path==&["Iterator"] && inputs.is_empty() && outputs.len()==1 &&
+            outputs[0].name.as_deref()==Some("Item") &&
+            matches!(&outputs[0].value.kind,TypeKind::Named(path) if path==&["u32"])));
+        let ItemKind::Function(function)=&module.items[3].kind else{panic!("function")};
+        assert!(matches!(&function.trait_bound.as_ref().unwrap().kind,TypeKind::AssociatedRef {..}));
+        assert!(matches!(&function.ret.as_ref().unwrap().kind,TypeKind::Projection(base,member)
+            if member=="Item" && matches!(&base.kind,TypeKind::Named(path) if path==&["I"])));
+    }
+
+    #[test]
     fn parser_handles_trait_contracts_and_storage_types() {
         let source = r#"
             pub trait Collection<T> {
@@ -8468,6 +8727,7 @@ fn staging_flag_tracks_expressions_and_not_directive_markers() {
         ("fn check() { #[assert(1 == 1)] }", false),
         ("fn check() { #[assert(#answer[] == 1)] }", true),
         ("fn check() { let values = [#value[], 2]; }", true),
+        ("fn check() { let values = [#value(), 2]; }", true),
         ("fn check() { let value = #{ 1 }; }", true),
         ("fn check() { let value = quote { x }; }", true),
     ] {

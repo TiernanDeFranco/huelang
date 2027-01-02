@@ -164,14 +164,14 @@ fn external_custom_fs_capability_does_not_select_host_native_fallback(){
     // independent of the runtime reachability gate.
     f.write("main.hue",r#"use std::fs::File;use std::ffi::CStr;
 @fn get()->i32{let data:[u8;1]=[1];let r=File::write_all@(CStr::literal("unused.bin"),&data);r.status}
-fn main()->i32{let result=#get[];result}"#);
+fn main()->i32{let result=#get();result}"#);
     let c=f.check(&mut s);
     assert!(c.diagnostics.iter().any(|d|d.code=="HUE-T018" && d.message.contains("allocating call requires postfix @")),"{:#?}",c.diagnostics);
     assert!(native::emit(&c).is_err());
     // Even a non-allocating foreign declaration cannot be evaluated by CTFE.
     f.write("main.hue",r#"trusted ffi fn local_status()->i32 effects:[];
 fn get()->i32{local_status()}
-fn main()->i32{let result=#get[];result}"#);
+fn main()->i32{let result=#get();result}"#);
     let c=f.check(&mut s);
     assert!(c.diagnostics.iter().any(|d|d.code=="HUE-C001" && d.message.contains("foreign calls are unavailable")),"{:#?}",c.diagnostics);
     assert!(native::emit(&c).is_err());

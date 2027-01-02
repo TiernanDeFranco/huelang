@@ -1,0 +1,21 @@
+//! Internal target-specific adapter over the existing real offscreen provider.
+#[target(MacOS)]
+use C "../render/native/hue_metal.m";
+#[target(MacOS)]
+use C "../render/native/rhi_metal.m";
+#[target(MacOS)]
+use C "../render/native/metal_frame_ring.m";
+#[target(MacOS)]
+use C "../window/cocoa.m";
+#[target(MacOS)]
+use C "native/map_metal.c";
+use std::gpu::{Kernel,close};
+#[target(MacOS)]
+pub trusted ffi @fn prepare(words: &[u32], width: u32, capacity: u32, status: &mut i32) -> Kernel
+    symbol: "hue_gpu_prepare_metal"
+    effects: [Alloc, Dealloc, Read(words), Write(status), Acquire(close)];
+
+#[target(MacOS)]
+pub trusted ffi @fn prepare_bytes(bytes: &[u8], width: u32, capacity: u32, status: &mut i32) -> Kernel
+    symbol: "hue_gpu_prepare_metal_bytes"
+    effects: [Alloc, Dealloc, Read(bytes), Write(status), Acquire(close)];

@@ -75,13 +75,13 @@ fn generic_staging_does_not_relax_contracts_or_effect_restrictions() {
     let main = fs::read_to_string(example().join("main.hue")).unwrap();
     f.source(
         "main.hue",
-        &main.replace("#checked[9,true]", "#checked[9,false]"),
+        &main.replace("#checked(9,true)", "#checked(9,false)"),
     );
     let r = f.request("verify", &[], false);
     assert!(r["diagnostics"].to_string().contains("precondition"), "{r}");
     f.source(
         "main.hue",
-        "fn choose<T:Copy>(a:T,b:T)->T {a} fn test(runtime:i32)->i32 {#choose[runtime,1]}",
+        "fn choose<T:Copy>(a:T,b:T)->T {a} fn test(runtime:i32)->i32 {#choose(runtime,1)}",
     );
     let r = f.request("verify", &[], false);
     assert!(
@@ -90,7 +90,7 @@ fn generic_staging_does_not_relax_contracts_or_effect_restrictions() {
     );
     f.source(
         "main.hue",
-        "fn choose<T:Copy>(a:T,b:T)->T {a} fn main() {let a= #choose[[1,2],[3,4]]; #[assert(a[0]==1 && a[1]==2)];}",
+        "fn choose<T:Copy>(a:T,b:T)->T {a} fn main() {let a= #choose([1,2],[3,4]); #[assert(a[0]==1 && a[1]==2)];}",
     );
     f.request("verify", &[], true);
     f.source("main.hue", "fn main(){#{let mut a:[i32;1024];1};}");
@@ -103,7 +103,7 @@ fn generic_staging_does_not_relax_contracts_or_effect_restrictions() {
     );
     f.source(
         "main.hue",
-        "fn forever<T:Copy>(value:T)->T {forever(value)} fn main(){let x=#forever[7];}",
+        "fn forever<T:Copy>(value:T)->T {forever(value)} fn main(){let x=#forever(7);}",
     );
     let r = f.request("verify", &[], false);
     assert!(
@@ -116,7 +116,7 @@ fn generic_staging_does_not_relax_contracts_or_effect_restrictions() {
 fn warm_transitive_generic_stage_edit_checks_new_result() {
     use hue::{Session, Settings};
     let f = Fixture::new();
-    let original = "fn leaf<T:Copy>(a:T,b:T)->T {a} fn via<T:Copy>(a:T,b:T)->T {leaf(a,b)} fn main(){let v=#via[1,2]; #[assert(v==1)];}";
+    let original = "fn leaf<T:Copy>(a:T,b:T)->T {a} fn via<T:Copy>(a:T,b:T)->T {leaf(a,b)} fn main(){let v=#via(1,2); #[assert(v==1)];}";
     f.source("main.hue", original);
     let path = f.0.join("main.hue");
     let mut session = Session::default();
